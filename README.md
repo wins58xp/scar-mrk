@@ -1,7 +1,7 @@
 # Scar Mrk
 
 A UCI chess engine written entirely in SCAR, my own programming language
-(Structured Concurrency And Regions, [SCAR Nous](https://github.com/wins58xp/scar-nous)).
+(Structured Concurrency And Regions, [SCAR](https://github.com/wins58xp/Scar)).
 
 *Versión en español más abajo.*
 
@@ -48,7 +48,8 @@ GPL-3.0-or-later, for the code and the network. Copyright (C) 2026 wins58xp.
 
 ## Español
 
-Motor de ajedrez UCI escrito entero en SCAR, mi propio lenguaje de programación.
+Motor de ajedrez UCI escrito entero en SCAR, mi propio lenguaje de programación
+([github.com/wins58xp/Scar](https://github.com/wins58xp/Scar)).
 
 - Búsqueda alfa-beta con profundización iterativa, ventanas de aspiración,
   quiescencia, tabla de transposición, jugada nula adaptativa, LMR, futilidad,
