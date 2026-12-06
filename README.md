@@ -38,8 +38,12 @@ library that `./instalar.sh` builds):
 Portable static binary (what the release uses), from the generated C:
 
     clang -std=c11 -O3 -flto -ffp-contract=off -fbracket-depth=100000 \
-      -fstack-protector -D_FORTIFY_SOURCE=2 -DSCAR_RAPIDO -fwrapv -static \
-      -march=x86-64-v3 -o scar_mrk scar_mrk.c -lm -lpthread
+      -fstack-protector -D_FORTIFY_SOURCE=2 -DSCAR_RAPIDO -fwrapv -DNDEBUG \
+      -static -march=x86-64-v3 -o scar_mrk scar_mrk.c \
+      SCAR/native/scarsyzygy.c -lm -lpthread
+
+(`SCAR/` is the folder of the SCAR compiler; `scarsyzygy.c` and Fathom go into
+the binary.)
 
 ## License
 
