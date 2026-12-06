@@ -30,7 +30,8 @@ Own test, not an official rating: against Fruit 2.1 at 1 s per move, 300 games,
 
 ## Building from source
 
-With the SCAR compiler:
+With the SCAR compiler, version 0.5.0 or newer (it needs the `libscarsyzygy`
+library that `./instalar.sh` builds):
 
     scar build --rapido uci.scar -o scar_mrk
 
