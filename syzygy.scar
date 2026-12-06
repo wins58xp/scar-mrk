@@ -1,0 +1,65 @@
+# Tablas Syzygy (Fathom, librería scarsyzygy de scar-nous). Ruta: SyzygyPath.
+
+use "reglas"
+
+extern "C" fn scar_tb_iniciar(ruta: str) -> i32 from "scarsyzygy"
+extern "C" fn scar_tb_wdl(b: u64, n: u64, k: u64, q: u64, r: u64, a: u64, c: u64, p: u64, al_paso: i32, turno: i32) -> i32 from "scarsyzygy"
+extern "C" fn scar_tb_raiz(b: u64, n: u64, k: u64, q: u64, r: u64, a: u64, c: u64, p: u64, medio: i32, al_paso: i32, turno: i32) -> i32 from "scarsyzygy"
+
+extern "C" fn getenv(nombre: str) -> Result<str>
+
+# la carpeta de siempre: ~/syzygy (vacía si no hay HOME)
+fn ruta_defecto() -> str {
+    match getenv("HOME") {
+        Ok(h) => { return h + "/syzygy" }
+        Err(e) => { return "" }
+    }
+}
+
+# carga las tablas de la carpeta; cuántas piezas cubren (0: ninguna)
+fn iniciar(ruta: str) -> i32 {
+    if len(ruta) == 0 {
+        return 0
+    }
+    return scar_tb_iniciar(ruta)
+}
+
+fn _ap(p: reglas.Posicion) -> i32 {
+    return if p.al_paso < 0 { 0 } else { reglas.a64(p.al_paso) }
+}
+
+# ¿se puede mirar en las tablas? (pocas piezas y sin enroques)
+fn cabe(p: reglas.Posicion, maximo: i32) -> bool {
+    return maximo > 0 and p.enroques == 0 and bits_unos(p.bb[0] | p.bb[8]) <= maximo
+}
+
+# 0 pierde, 1 pierde salvo por la regla de 50, 2 tablas, 3 gana salvo por la
+# regla de 50, 4 gana (para quien mueve); -1 no se sabe
+fn wdl(p: reglas.Posicion) -> i32 {
+    return scar_tb_wdl(p.bb[0], p.bb[8], p.bb[6] | p.bb[14], p.bb[5] | p.bb[13], p.bb[4] | p.bb[12], p.bb[3] | p.bb[11],
+                       p.bb[2] | p.bb[10], p.bb[1] | p.bb[9], _ap(p), p.turno)
+}
+
+# la mejor jugada según las tablas (la que gana más rápido, o la que más
+# resiste), o 0 si no se sabe
+fn mejor(p: reglas.Posicion) -> i32 {
+    let x = scar_tb_raiz(p.bb[0], p.bb[8], p.bb[6] | p.bb[14], p.bb[5] | p.bb[13], p.bb[4] | p.bb[12], p.bb[3] | p.bb[11],
+                         p.bb[2] | p.bb[10], p.bb[1] | p.bb[9], p.medio, _ap(p), p.turno)
+    if x < 0 {
+        return 0
+    }
+    let de = x & 63
+    let a = (x >> 6) & 63
+    let pr = (x >> 12) & 7
+    # Fathom: 1 dama, 2 torre, 3 alfil, 4 caballo; aquí: 5, 4, 3, 2
+    let corona = if pr == 0 { 0 } else { 6 - pr }
+    let ls = reglas.legales(p)
+    for i in 0..ls.len() {
+        let j = ls[i]
+        let c = reglas.corona(j)
+        if reglas.a64(reglas.desde(j)) == de and reglas.a64(reglas.hasta(j)) == a and (c == 0 or (c & 7) == corona or reglas.tipo(c) == corona) {
+            return j
+        }
+    }
+    return 0
+}

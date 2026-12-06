@@ -1,0 +1,457 @@
+# Libro de aperturas y experiencia: por (posición, jugada) de las primeras
+# jugadas de la base, cuántas veces ganó, empató o perdió quien la jugó.
+# Tabla de dispersión por clave Zobrist + jugada, armada desde base/partidas.txt;
+# libro.bin la guarda con el byte leído, para procesar solo lo nuevo.
+use "reglas"
+use "texto"
+
+struct Libro {
+    claves: Vec<u64>
+    ganadas: Vec<i32>
+    tablas: Vec<i32>
+    perdidas: Vec<i32>
+    cap: i32
+    max_cap: i32
+    usados: i32
+    # cuántas jugadas de cada partida se anotan (las primeras)
+    max_plies: i32
+    # hasta qué byte de partidas.txt ya se leyó
+    leido: i64
+    partidas: i64
+}
+
+fn _vacios(n: i32) -> Vec<i32> {
+    let mut v: Vec<i32> = vec_new(n)
+    for i in 0..n {
+        v.push(0)
+    }
+    return v
+}
+
+fn _vacias_u64(n: i32) -> Vec<u64> {
+    let mut v: Vec<u64> = vec_new(n)
+    for i in 0..n {
+        v.push(0)
+    }
+    return v
+}
+
+# un libro vacío; crece solo hasta `max_cap` entradas (cada una ocupa 20 bytes)
+fn nuevo(max_plies: i32, max_cap: i32) -> Libro {
+    let cap = 1 << 16
+    return Libro { claves: _vacias_u64(cap), ganadas: _vacios(cap), tablas: _vacios(cap), perdidas: _vacios(cap), cap: cap,
+                   max_cap: max_cap, usados: 0, max_plies: max_plies, leido: 0, partidas: 0 }
+}
+
+fn _mezcla(c: u64, j: i32) -> u64 {
+    let mut z: u64 = suma_ciclica(c, mult_ciclica(to_u64(j + 1), 0x9E3779B97F4A7C15))
+    z = mult_ciclica(z ^ (z >> 30), 0xBF58476D1CE4E5B9)
+    z = mult_ciclica(z ^ (z >> 27), 0x94D049BB133111EB)
+    z = z ^ (z >> 31)
+    if z == 0 {
+        return 1
+    }
+    return z
+}
+
+# dónde está (o iría) la clave k
+fn _lugar(l: Libro, k: u64) -> i32 {
+    let mascara = to_u64(l.cap - 1)
+    let mut i = to_i32(k & mascara)
+    while l.claves[i] != 0 and l.claves[i] != k {
+        i = (i + 1) & (l.cap - 1)
+    }
+    return i
+}
+
+fn _crecer(l: Libro) {
+    let cap = l.cap * 2
+    let claves = _vacias_u64(cap)
+    let g = _vacios(cap)
+    let t = _vacios(cap)
+    let p = _vacios(cap)
+    let mascara = to_u64(cap - 1)
+    for i in 0..l.cap {
+        let c = l.claves[i]
+        if c != 0 {
+            let mut k = to_i32(c & mascara)
+            while claves[k] != 0 {
+                k = (k + 1) & (cap - 1)
+            }
+            claves[k] = c
+            g[k] = l.ganadas[i]
+            t[k] = l.tablas[i]
+            p[k] = l.perdidas[i]
+        }
+    }
+    l.claves = claves
+    l.ganadas = g
+    l.tablas = t
+    l.perdidas = p
+    l.cap = cap
+}
+
+# suma un resultado (1 ganó, 0 tablas, -1 perdió, para quien jugó) a la jugada
+# j en la posición de clave c
+fn anotar(l: Libro, c: u64, j: i32, r: i32) {
+    let k = _mezcla(c, j)
+    let mut i = _lugar(l, k)
+    if l.claves[i] == 0 {
+        if l.usados * 10 >= l.cap * 7 {
+            if l.cap * 2 > l.max_cap {
+                # lleno: lo nuevo ya no entra (lo que había se sigue actualizando)
+                return
+            }
+            _crecer(l)
+            i = _lugar(l, k)
+        }
+        l.claves[i] = k
+        l.usados = l.usados + 1
+    }
+    if r > 0 {
+        l.ganadas[i] = l.ganadas[i] + 1
+    } else if r < 0 {
+        l.perdidas[i] = l.perdidas[i] + 1
+    } else {
+        l.tablas[i] = l.tablas[i] + 1
+    }
+}
+
+# lo que hay de la jugada j en la posición c: [ganadas, tablas, perdidas]
+fn datos(l: Libro, c: u64, j: i32) -> Vec<i32> {
+    let i = _lugar(l, _mezcla(c, j))
+    if l.claves[i] == 0 {
+        return [0, 0, 0]
+    }
+    return [l.ganadas[i], l.tablas[i], l.perdidas[i]]
+}
+
+# ---- jugadas en UCI -------------------------------------------------------------
+
+# la jugada pseudo-legal "e2e4" / "e7e8q" en la posición (sin mirar si deja el rey
+# en jaque: eso lo dice hacer), o -1
+fn de_uci(p: reglas.Posicion, s: str) -> i32 {
+    if len(s) < 4 {
+        return -1
+    }
+    let d = reglas.casilla_de(s[0] + s[1])
+    let h = reglas.casilla_de(s[2] + s[3])
+    let mut c = 0
+    if len(s) >= 5 {
+        let x = s[4]
+        if x == "q" { c = reglas.DAMA() }
+        if x == "r" { c = reglas.TORRE() }
+        if x == "b" { c = reglas.ALFIL() }
+        if x == "n" { c = reglas.CABALLO() }
+    }
+    let lista: Vec<i32> = vec_new(64)
+    reglas.generar(p, lista, false)
+    for i in 0..lista.len() {
+        let m = lista[i]
+        if reglas.desde(m) == d and reglas.hasta(m) == h and reglas.corona(m) == c {
+            return m
+        }
+    }
+    return -1
+}
+
+# anota una línea de partidas.txt: "1-0 e2e4 e7e5 ..."
+fn anotar_linea(l: Libro, linea: str) {
+    let ws = texto.dividir_espacios(linea)
+    let res = reglas.en(ws, 0)
+    let mut blancas = 0
+    if res == "1-0" {
+        blancas = 1
+    } else if res == "0-1" {
+        blancas = -1
+    } else if res != "1/2-1/2" {
+        return
+    }
+    let p = reglas.inicial()
+    let n = min(ws.len() - 1, l.max_plies)
+    for i in 0..n {
+        let m = de_uci(p, reglas.en(ws, i + 1))
+        if m < 0 {
+            return
+        }
+        let r = if p.turno == 0 { blancas } else { -blancas }
+        anotar(l, p.clave, m, r)
+        if not reglas.hacer(p, m) {
+            return
+        }
+    }
+    l.partidas = l.partidas + 1
+}
+
+# anota una partida recién terminada (la misma cuenta que anotar_linea)
+fn anotar_partida(l: Libro, resultado: str, jugadas: Vec<i32>) {
+    let mut blancas = 0
+    if resultado == "1-0" {
+        blancas = 1
+    } else if resultado == "0-1" {
+        blancas = -1
+    } else if resultado != "1/2-1/2" {
+        return
+    }
+    let p = reglas.inicial()
+    for i in 0..min(jugadas.len(), l.max_plies) {
+        let r = if p.turno == 0 { blancas } else { -blancas }
+        anotar(l, p.clave, jugadas[i], r)
+        reglas.hacer(p, jugadas[i])
+    }
+    l.partidas = l.partidas + 1
+}
+
+# ---- elegir una jugada ---------------------------------------------------------------
+
+struct Consulta {
+    # la jugada elegida, o 0 si el libro no sabe lo suficiente
+    jugada: i32
+    # cuántas partidas pasaron por esta posición
+    partidas: i32
+    # la proporción de puntos de la elegida (0 a 1)
+    puntaje: f64
+    # las mejores jugadas, para mostrar: "e4 62% (1.203) · d4 58% (980)"
+    texto: str
+}
+
+fn PISO() -> f64 { return 0.45 }
+
+fn _puntaje(d: Vec<i32>) -> f64 {
+    # con un empate de más en cada lado, para que una jugada vista una vez no
+    # parezca perfecta
+    let n = d[0] + d[1] + d[2]
+    return (to_f64(d[0]) + 0.5 * to_f64(d[1]) + 1.0) / (to_f64(n) + 2.0)
+}
+
+# Con al menos `minimo` partidas, elige al azar (por frecuencia) entre las
+# jugadas a no más de 3 puntos de la mejor, y solo si la mejor sacó PISO().
+fn consultar(l: Libro, p: reglas.Posicion, minimo: i32) -> Consulta {
+    let r = Consulta { jugada: 0, partidas: 0, puntaje: 0.0, texto: "" }
+    if l.usados == 0 {
+        return r
+    }
+    let ls = reglas.legales(p)
+    let mut ns: Vec<i32> = vec_new(ls.len())
+    let mut pts: Vec<f64> = vec_new(ls.len())
+    let mut total = 0
+    let mut mejor = 0.0
+    for i in 0..ls.len() {
+        let d = datos(l, p.clave, ls[i])
+        let n = d[0] + d[1] + d[2]
+        ns.push(n)
+        pts.push(_puntaje(d))
+        total = total + n
+    }
+    # solo jugadas con al menos `minimo` partidas y el 3 % de esta posición
+    let suficientes = max(max(2, minimo), total * 3 / 100)
+    for i in 0..ls.len() {
+        if ns[i] >= suficientes and pts[i] > mejor {
+            mejor = pts[i]
+        }
+    }
+    r.partidas = total
+    # el texto: las tres más jugadas
+    let mut usadas: Vec<bool> = vec_new(ls.len())
+    for i in 0..ls.len() {
+        usadas.push(false)
+    }
+    let mut partes = ""
+    for k in 0..3 {
+        let mut b = -1
+        for i in 0..ls.len() {
+            if not usadas[i] and ns[i] > 0 and (b < 0 or ns[i] > ns[b]) {
+                b = i
+            }
+        }
+        if b >= 0 {
+            usadas[b] = true
+            if len(partes) > 0 {
+                partes = partes + " · "
+            }
+            partes = partes + reglas.san(p, ls[b]) + " " + a_texto(to_i32(floor(pts[b] * 100.0 + 0.5))) + "% (" + a_texto(ns[b]) + ")"
+        }
+    }
+    r.texto = partes
+    if total < minimo or mejor < PISO() {
+        return r
+    }
+    let mut peso = 0
+    for i in 0..ls.len() {
+        if ns[i] >= suficientes and pts[i] >= mejor - 0.03 {
+            peso = peso + ns[i]
+        }
+    }
+    let mut azar = to_i32(rand() * to_f64(peso))
+    for i in 0..ls.len() {
+        if ns[i] >= suficientes and pts[i] >= mejor - 0.03 {
+            if azar < ns[i] and r.jugada == 0 {
+                r.jugada = ls[i]
+                r.puntaje = pts[i]
+            }
+            azar = azar - ns[i]
+        }
+    }
+    return r
+}
+
+# ---- leer partidas.txt, y la foto en libro.bin --------------------------------------
+
+# lee partidas.txt desde el byte `l.leido` y anota cada línea nueva
+fn leer_partidas(l: Libro, ruta: str) {
+    match file_open(ruta, "r") {
+        Ok(f) => {
+            let mut saltar = l.leido
+            let mut linea: Vec<u8> = vec_new(512)
+            let mut pos = 0
+            let mut sigue = true
+            while sigue {
+                match f.read_u8(1024 * 1024) {
+                    Ok(b) => {
+                        if b.len() == 0 {
+                            sigue = false
+                        }
+                        let mut k = 0
+                        # lo que ya se había leído se salta entero
+                        if saltar > 0 {
+                            let s = to_i32(min(saltar, to_i64(b.len())))
+                            k = s
+                            saltar = saltar - to_i64(s)
+                        }
+                        while k < b.len() {
+                            if b[k] == to_u8(10) {
+                                anotar_linea(l, _texto(linea))
+                                linea = vec_new(512)
+                                l.leido = l.leido + to_i64(pos) + 1
+                                pos = 0
+                            } else {
+                                linea.push(b[k])
+                                pos = pos + 1
+                            }
+                            k = k + 1
+                        }
+                    }
+                    Err(x) => { sigue = false }
+                }
+            }
+            f.close()
+        }
+        Err(x) => {}
+    }
+}
+
+fn _texto(b: Vec<u8>) -> str {
+    let mut s = ""
+    for i in 0..b.len() {
+        s = s + chr(to_i32(b[i]))
+    }
+    return s
+}
+
+fn _u32(v: Vec<u8>, x: i64) {
+    v.push(to_u8(to_i32(x & 255)))
+    v.push(to_u8(to_i32((x >> 8) & 255)))
+    v.push(to_u8(to_i32((x >> 16) & 255)))
+    v.push(to_u8(to_i32((x >> 24) & 255)))
+}
+
+fn _de_u32(b: Vec<u8>, k: i32) -> i64 {
+    return to_i64(b[k]) + to_i64(b[k + 1]) * 256 + to_i64(b[k + 2]) * 65536 + to_i64(b[k + 3]) * 16777216
+}
+
+# la foto: "LIBRO1", leido (8 bytes), partidas (8 bytes), y por entrada la clave
+# (8 bytes) y ganadas, tablas, perdidas (4 bytes cada una)
+fn guardar(l: Libro, ruta: str) -> Result<i32> {
+    let f = file_open(ruta, "w")?
+    let mut v: Vec<u8> = vec_new(1024 * 1024)
+    v.push(to_u8(76))
+    v.push(to_u8(73))
+    v.push(to_u8(66))
+    v.push(to_u8(49))
+    _u32(v, l.leido & 0xFFFFFFFF)
+    _u32(v, l.leido >> 32)
+    _u32(v, l.partidas & 0xFFFFFFFF)
+    _u32(v, l.partidas >> 32)
+    let mut n = 0
+    for i in 0..l.cap {
+        if l.claves[i] != 0 {
+            let c = l.claves[i]
+            for b in 0..8 {
+                v.push(to_u8(to_i32((c >> to_u64(b * 8)) & 255)))
+            }
+            _u32(v, to_i64(l.ganadas[i]))
+            _u32(v, to_i64(l.tablas[i]))
+            _u32(v, to_i64(l.perdidas[i]))
+            n = n + 1
+            if v.len() >= 1024 * 1024 {
+                f.write_bytes(v)?
+                v = vec_new(1024 * 1024)
+            }
+        }
+    }
+    f.write_bytes(v)?
+    f.close()
+    return Ok(n)
+}
+
+fn cargar(l: Libro, ruta: str) -> Result<i32> {
+    let f = file_open(ruta, "r")?
+    let cabeza = f.read_u8(20)?
+    if cabeza.len() < 20 or cabeza[0] != to_u8(76) or cabeza[3] != to_u8(49) {
+        f.close()
+        return Err(ruta + " no es un libro")
+    }
+    l.leido = _de_u32(cabeza, 4) + (_de_u32(cabeza, 8) << 32)
+    l.partidas = _de_u32(cabeza, 12) + (_de_u32(cabeza, 16) << 32)
+    let mut n = 0
+    let mut sigue = true
+    while sigue {
+        # de a 20 bytes por entrada; se leen de a muchas
+        match f.read_u8(20 * 50000) {
+            Ok(b) => {
+                if b.len() < 20 {
+                    sigue = false
+                }
+                let mut k = 0
+                while k + 20 <= b.len() {
+                    let mut c: u64 = 0
+                    for x in 0..8 {
+                        c = c | (to_u64(b[k + x]) << to_u64(x * 8))
+                    }
+                    let mut i = _lugar(l, c)
+                    if l.claves[i] == 0 {
+                        if l.usados * 10 >= l.cap * 7 and l.cap * 2 <= l.max_cap {
+                            _crecer(l)
+                            i = _lugar(l, c)
+                        }
+                        if l.usados * 10 < l.cap * 9 {
+                            l.claves[i] = c
+                            l.usados = l.usados + 1
+                        }
+                    }
+                    if l.claves[i] == c {
+                        l.ganadas[i] = to_i32(_de_u32(b, k + 8))
+                        l.tablas[i] = to_i32(_de_u32(b, k + 12))
+                        l.perdidas[i] = to_i32(_de_u32(b, k + 16))
+                    }
+                    n = n + 1
+                    k = k + 20
+                }
+            }
+            Err(x) => { sigue = false }
+        }
+    }
+    f.close()
+    return Ok(n)
+}
+
+# el libro de una base: la foto si hay, más las partidas que se agregaron después
+fn abrir(carpeta: str, max_plies: i32, max_cap: i32) -> Libro {
+    let l = nuevo(max_plies, max_cap)
+    match cargar(l, carpeta + "/libro.bin") {
+        Ok(n) => {}
+        Err(e) => {}
+    }
+    leer_partidas(l, carpeta + "/partidas.txt")
+    return l
+}

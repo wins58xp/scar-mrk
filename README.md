@@ -1,0 +1,65 @@
+# Scar Mrk
+
+A UCI chess engine written entirely in SCAR, my own programming language
+(Structured Concurrency And Regions, [SCAR Nous](https://github.com/wins58xp/scar-nous)).
+
+*Versión en español más abajo.*
+
+## Features
+
+- Alpha-beta search (negamax) with iterative deepening, aspiration windows,
+  quiescence, transposition table, adaptive null move, LMR, (reverse) futility
+  pruning, late move pruning, killers, countermoves and history.
+- Lazy SMP (`Threads`) over a shared table, `Hash` up to 16384 MB, ponder.
+- Syzygy tablebases (`SyzygyPath`).
+- NNUE 768 -> 256x2 -> 1 with 4 king buckets, integer inference with AVX2.
+- **The network is 100% own:** trained only on Scar Mrk's own self-play games and
+  its own evaluations. No evaluations from other engines.
+- The internal opening book is off by default (`UsarLibro`).
+
+## Download
+
+Linux x86-64 static binary (CPU with AVX2) in
+[Releases](https://github.com/wins58xp/scar-mrk/releases). Keep `scar_mrk.pesos`
+next to the binary: the engine finds it automatically. No Windows build yet.
+
+## Strength
+
+Own test, not an official rating: against Fruit 2.1 at 1 s per move, 300 games,
++230 =51 -19, **+303.6 ± 45.7 Elo**.
+
+## Building from source
+
+With the SCAR compiler:
+
+    scar build --rapido uci.scar -o scar_mrk
+
+Portable static binary (what the release uses), from the generated C:
+
+    clang -std=c11 -O3 -flto -ffp-contract=off -fbracket-depth=100000 \
+      -fstack-protector -D_FORTIFY_SOURCE=2 -DSCAR_RAPIDO -fwrapv -static \
+      -march=x86-64-v3 -o scar_mrk scar_mrk.c -lm -lpthread
+
+## License
+
+GPL-3.0-or-later, for the code and the network. Copyright (C) 2026 wins58xp.
+
+---
+
+## Español
+
+Motor de ajedrez UCI escrito entero en SCAR, mi propio lenguaje de programación.
+
+- Búsqueda alfa-beta con profundización iterativa, ventanas de aspiración,
+  quiescencia, tabla de transposición, jugada nula adaptativa, LMR, futilidad,
+  poda de jugadas tardías, asesinas, contrajugadas e historia; Lazy SMP, ponder
+  y tablas Syzygy.
+- Red NNUE 768 -> 256x2 -> 1 con 4 cubetas de rey, **100 % propia**: entrenada
+  solo con partidas y evaluaciones del propio motor, sin evaluaciones de otros
+  motores.
+- Libro de aperturas apagado por omisión.
+- Binario estático para Linux x86-64 con AVX2 en *Releases*; `scar_mrk.pesos`
+  va junto al binario.
+- Medición propia (no es un rating oficial): contra Fruit 2.1 a 1 s por jugada,
+  300 partidas, +303,6 ± 45,7 Elo.
+- Licencia GPL-3.0-or-later.

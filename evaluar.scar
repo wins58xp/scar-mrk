@@ -1,0 +1,1143 @@
+# Evaluación en centipeones, desde el bando que mueve: a mano (pieza y casilla),
+# afinada (rasgos con pesos de medio juego y final), con la red de corrección
+# (tanh(a_mano / 400 + corrección)) o con la NNUE (nnue.scar).
+use "reglas"
+use "texto"
+use "finales"
+use "nnue"
+
+fn A_MANO() -> i32 { return 0 }
+fn CON_RED() -> i32 { return 1 }
+# la evaluación afinada (más abajo), con los pesos de evaluacion.pesos
+fn AFINADA() -> i32 { return 2 }
+
+fn ENTRADAS() -> i32 { return 768 }
+fn OCULTAS() -> i32 { return 64 }
+
+fn valor_pieza(t: i32) -> i32 {
+    if t == 1 { return 100 }
+    if t == 2 { return 320 }
+    if t == 3 { return 330 }
+    if t == 4 { return 500 }
+    if t == 5 { return 900 }
+    return 0
+}
+
+# La red: lo que la búsqueda necesita para evaluar. w1 está guardada por
+# entrada (la columna de cada pieza-casilla seguida), que es como se suma.
+struct Red {
+    ocultas: i32
+    w1: Vec<f32>
+    b1: Vec<f32>
+    w2: Vec<f32>
+    b2: f32
+    # una fila de trabajo, para no armarla en cada evaluación
+    h: Vec<f32>
+}
+
+struct Evaluador {
+    modo: i32
+    tablas: Vec<i32>
+    rey_final: Vec<i32>
+    red: Red
+    hay_red: bool
+    # la evaluación afinada (ver más abajo): si está prendida y sus pesos
+    nueva: bool
+    pesos: Vec<i32>
+    # rey y peón contra rey (finales.scar)
+    kpk: Vec<i32>
+    # fila de trabajo de la evaluación afinada (rasgos_en)
+    z: Vec<i32>
+    # qué pesos tiene (cambia si se cargan otros): ver preparar
+    ver: i32
+    # caché de la estructura de peones (pasados, aislados, doblados)
+    pk: Vec<u64>
+    pmg: Vec<i32>
+    peg: Vec<i32>
+    # la red NNUE (nnue.pesos, si está) y si se usa (buscar: ajuste 32768)
+    nn: nnue.Red
+    hay_nn: bool
+    nn_ruta: str
+    usar_nn: bool
+    # el factor de escala en finales (ajuste 1048576)
+    escalar: bool
+}
+
+fn red_vacia() -> Red {
+    return Red { ocultas: 0, w1: vec_new(), b1: vec_new(), w2: vec_new(), b2: 0.0, h: vec_new() }
+}
+
+fn evaluador() -> Evaluador {
+    let e = Evaluador { modo: A_MANO(), tablas: _tablas(), rey_final: _rey_final(), red: red_vacia(), hay_red: false,
+                        nueva: false, pesos: vec_new(), kpk: finales.kpk(), z: trabajo(),
+                        ver: 1 + to_i32(rand() * 1000000000.0), pk: vec_new(PEONES()), pmg: vec_new(PEONES()), peg: vec_new(PEONES()),
+                        nn: nnue.vacia(), hay_nn: false, nn_ruta: "" + nnue.RUTA(), usar_nn: false, escalar: false }
+    for i in 0..PEONES() {
+        e.pk.push(0)
+        e.pmg.push(0)
+        e.peg.push(0)
+    }
+    e.pesos = pesos_de_fabrica(e)
+    match cargar_pesos(PESOS()) {
+        Ok(w) => { e.pesos = w }
+        Err(x) => {}
+    }
+    return e
+}
+
+# ---- a mano -------------------------------------------------------------------------
+
+# 6 tablas de 64, una por tipo de pieza, vistas desde las blancas con la fila 8
+# arriba (como se escriben en un libro)
+fn _tablas() -> Vec<i32> {
+    let mut t: Vec<i32> = vec_new(384)
+    let peon = [0, 0, 0, 0, 0, 0, 0, 0,
+                50, 50, 50, 50, 50, 50, 50, 50,
+                10, 10, 20, 30, 30, 20, 10, 10,
+                5, 5, 10, 25, 25, 10, 5, 5,
+                0, 0, 0, 20, 20, 0, 0, 0,
+                5, -5, -10, 0, 0, -10, -5, 5,
+                5, 10, 10, -20, -20, 10, 10, 5,
+                0, 0, 0, 0, 0, 0, 0, 0]
+    let caballo = [-50, -40, -30, -30, -30, -30, -40, -50,
+                   -40, -20, 0, 0, 0, 0, -20, -40,
+                   -30, 0, 10, 15, 15, 10, 0, -30,
+                   -30, 5, 15, 20, 20, 15, 5, -30,
+                   -30, 0, 15, 20, 20, 15, 0, -30,
+                   -30, 5, 10, 15, 15, 10, 5, -30,
+                   -40, -20, 0, 5, 5, 0, -20, -40,
+                   -50, -40, -30, -30, -30, -30, -40, -50]
+    let alfil = [-20, -10, -10, -10, -10, -10, -10, -20,
+                 -10, 0, 0, 0, 0, 0, 0, -10,
+                 -10, 0, 5, 10, 10, 5, 0, -10,
+                 -10, 5, 5, 10, 10, 5, 5, -10,
+                 -10, 0, 10, 10, 10, 10, 0, -10,
+                 -10, 10, 10, 10, 10, 10, 10, -10,
+                 -10, 5, 0, 0, 0, 0, 5, -10,
+                 -20, -10, -10, -10, -10, -10, -10, -20]
+    let torre = [0, 0, 0, 0, 0, 0, 0, 0,
+                 5, 10, 10, 10, 10, 10, 10, 5,
+                 -5, 0, 0, 0, 0, 0, 0, -5,
+                 -5, 0, 0, 0, 0, 0, 0, -5,
+                 -5, 0, 0, 0, 0, 0, 0, -5,
+                 -5, 0, 0, 0, 0, 0, 0, -5,
+                 -5, 0, 0, 0, 0, 0, 0, -5,
+                 0, 0, 0, 5, 5, 0, 0, 0]
+    let dama = [-20, -10, -10, -5, -5, -10, -10, -20,
+                -10, 0, 0, 0, 0, 0, 0, -10,
+                -10, 0, 5, 5, 5, 5, 0, -10,
+                -5, 0, 5, 5, 5, 5, 0, -5,
+                0, 0, 5, 5, 5, 5, 0, -5,
+                -10, 5, 5, 5, 5, 5, 0, -10,
+                -10, 0, 5, 0, 0, 0, 0, -10,
+                -20, -10, -10, -5, -5, -10, -10, -20]
+    let rey = [-30, -40, -40, -50, -50, -40, -40, -30,
+               -30, -40, -40, -50, -50, -40, -40, -30,
+               -30, -40, -40, -50, -50, -40, -40, -30,
+               -30, -40, -40, -50, -50, -40, -40, -30,
+               -20, -30, -30, -40, -40, -30, -30, -20,
+               -10, -20, -20, -20, -20, -20, -20, -10,
+               20, 20, 0, 0, 0, 0, 20, 20,
+               20, 30, 10, 0, 0, 10, 30, 20]
+    for i in 0..64 { t.push(peon[i]) }
+    for i in 0..64 { t.push(caballo[i]) }
+    for i in 0..64 { t.push(alfil[i]) }
+    for i in 0..64 { t.push(torre[i]) }
+    for i in 0..64 { t.push(dama[i]) }
+    for i in 0..64 { t.push(rey[i]) }
+    return t
+}
+
+fn _rey_final() -> Vec<i32> {
+    return [-50, -40, -30, -20, -20, -30, -40, -50,
+            -30, -20, -10, 0, 0, -10, -20, -30,
+            -30, -10, 20, 30, 30, 20, -10, -30,
+            -30, -10, 30, 40, 40, 30, -10, -30,
+            -30, -10, 30, 40, 40, 30, -10, -30,
+            -30, -10, 20, 30, 30, 20, -10, -30,
+            -30, -30, 0, 0, 0, 0, -30, -30,
+            -50, -30, -30, -30, -30, -30, -30, -50]
+}
+
+# el lugar en una tabla de libro (fila 8 arriba) de la casilla c, para un bando
+fn _lugar(c: i32, col: i32) -> i32 {
+    let f = reglas.fila(c)
+    let x = reglas.columna(c)
+    if col == 0 {
+        return (7 - f) * 8 + x
+    }
+    return f * 8 + x
+}
+
+fn a_mano(p: reglas.Posicion, e: Evaluador) -> i32 {
+    let mut s = [0, 0]
+    let mut rey_mg = [0, 0]
+    let mut rey_eg = [0, 0]
+    let mut alfiles = [0, 0]
+    # fase: 24 con todas las piezas, 0 sin piezas mayores ni menores
+    let mut fase = 0
+    for i in 0..64 {
+        let c = reglas.de64(i)
+        let pz = p.t[c]
+        if pz != 0 {
+            let t = reglas.tipo(pz)
+            let col = reglas.color(pz)
+            let k = _lugar(c, col)
+            if t == 6 {
+                rey_mg[col] = e.tablas[320 + k]
+                rey_eg[col] = e.rey_final[k]
+            } else {
+                s[col] = s[col] + valor_pieza(t) + e.tablas[(t - 1) * 64 + k]
+            }
+            if t == 2 or t == 3 { fase = fase + 1 }
+            if t == 4 { fase = fase + 2 }
+            if t == 5 { fase = fase + 4 }
+            if t == 3 { alfiles[col] = alfiles[col] + 1 }
+        }
+    }
+    fase = min(fase, 24)
+    for col in 0..2 {
+        s[col] = s[col] + (rey_mg[col] * fase + rey_eg[col] * (24 - fase)) / 24
+        if alfiles[col] >= 2 {
+            s[col] = s[col] + 30
+        }
+    }
+    let v = s[0] - s[1]
+    return if p.turno == 0 { v } else { -v }
+}
+
+# ---- la red ---------------------------------------------------------------------------
+
+# entrada de la red de una pieza en una casilla, vista desde `yo`
+fn entrada(pz: i32, c: i32, yo: i32) -> i32 {
+    let mut i = reglas.a64(c)
+    let mut col = reglas.color(pz)
+    if yo == 1 {
+        i = i ^ 56
+        col = 1 - col
+    }
+    return (col * 6 + reglas.tipo(pz) - 1) * 64 + i
+}
+
+# las entradas encendidas de la posición, vista por el bando que mueve
+fn entradas(p: reglas.Posicion) -> Vec<i32> {
+    let mut r: Vec<i32> = vec_new(32)
+    for i in 0..64 {
+        let c = reglas.de64(i)
+        if p.t[c] != 0 {
+            r.push(entrada(p.t[c], c, p.turno))
+        }
+    }
+    return r
+}
+
+fn _tanh(x: f32) -> f32 {
+    if x > 10.0 { return 1.0 }
+    if x < -10.0 { return -1.0 }
+    let e = exp(to_f64(2.0 * x))
+    return to_f32((e - 1.0) / (e + 1.0))
+}
+
+# la corrección de la red (escala de -1 a 1, antes del tanh)
+fn red_correccion(p: reglas.Posicion, r: Red) -> f32 {
+    let n = r.ocultas
+    for j in 0..n {
+        r.h[j] = r.b1[j]
+    }
+    for i in 0..64 {
+        let c = reglas.de64(i)
+        if p.t[c] != 0 {
+            let base = entrada(p.t[c], c, p.turno) * n
+            for j in 0..n {
+                r.h[j] = r.h[j] + r.w1[base + j]
+            }
+        }
+    }
+    let mut o = r.b2
+    for j in 0..n {
+        o = o + r.w2[j] * _tanh(r.h[j])
+    }
+    return o
+}
+
+# de la escala de la red (-1 a 1) a centipeones, y de vuelta: 0.5 es unos 220
+# (hasta unos 2400 centipeones; más allá ya da lo mismo)
+fn a_centipeones(o: f32) -> i32 {
+    let x = max(-0.99999, min(0.99999, to_f64(o)))
+    return to_i32(400.0 * 0.5 * ln((1.0 + x) / (1.0 - x)))
+}
+
+fn desde_centipeones(v: i32) -> f32 {
+    return _tanh(to_f32(v) / 400.0)
+}
+
+# ¿el bando `col` no puede dar mate aunque tenga más material? Sin peones y con
+# a lo más una pieza menor, o con solo dos caballos.
+fn no_puede_ganar(p: reglas.Posicion, col: i32) -> bool {
+    let mut peones = 0
+    let mut menores = 0
+    let mut caballos = 0
+    let mut mayores = 0
+    for i in 0..64 {
+        let pz = p.t[reglas.de64(i)]
+        if pz != 0 and reglas.color(pz) == col {
+            let t = reglas.tipo(pz)
+            if t == 1 { peones = peones + 1 }
+            if t == 2 { menores = menores + 1 caballos = caballos + 1 }
+            if t == 3 { menores = menores + 1 }
+            if t == 4 or t == 5 { mayores = mayores + 1 }
+        }
+    }
+    if peones > 0 or mayores > 0 {
+        return false
+    }
+    return menores <= 1 or (menores == 2 and caballos == 2)
+}
+
+# finales sin material para dar mate: no hay ventaja
+# ---- factor de escala en finales ----
+# La valoración se multiplica por escala / 64: alfiles de distinto color 26;
+# sin peones y con menos de una torre de ventaja 12; peones en un flanco, sin
+# pasados y con a lo más uno de ventaja 40.
+
+fn _mat(p: reglas.Posicion, c: i32) -> i32 {
+    let b = c * 8
+    return bits_unos(p.bb[b + 2]) * 320 + bits_unos(p.bb[b + 3]) * 330 + bits_unos(p.bb[b + 4]) * 500 + bits_unos(p.bb[b + 5]) * 900
+}
+
+fn _pasado(p: reglas.Posicion, c: i32, s: i32) -> bool {
+    let rivales = p.bb[(1 - c) * 8 + 1]
+    let f = s & 7
+    let r = s >> 3
+    let mut b = rivales
+    while b != to_u64(0) {
+        let q = bit_bajo(b)
+        b = b & (b - to_u64(1))
+        let fq = q & 7
+        let rq = q >> 3
+        if abs(fq - f) <= 1 {
+            if (c == 0 and rq > r) or (c == 1 and rq < r) {
+                return false
+            }
+        }
+    }
+    return true
+}
+
+fn escala(p: reglas.Posicion, fuerte: i32) -> i32 {
+    let debil = 1 - fuerte
+    let ms = _mat(p, fuerte)
+    let md = _mat(p, debil)
+    let ps = p.bb[fuerte * 8 + 1]
+    let pd = p.bb[debil * 8 + 1]
+    let nps = bits_unos(ps)
+    let npd = bits_unos(pd)
+    # alfiles de distinto color, sin más piezas
+    if ms == 330 and md == 330 and bits_unos(p.bb[fuerte * 8 + 3]) == 1 and bits_unos(p.bb[debil * 8 + 3]) == 1 {
+        let a = bit_bajo(p.bb[fuerte * 8 + 3])
+        let b = bit_bajo(p.bb[debil * 8 + 3])
+        if ((a & 7) + (a >> 3)) % 2 != ((b & 7) + (b >> 3)) % 2 {
+            return 26
+        }
+    }
+    # sin peones y sin una torre de ventaja
+    if nps == 0 and ms - md < 500 {
+        return 12
+    }
+    # todos los peones en un flanco, uno de ventaja como mucho, sin pasados
+    if nps > 0 and ms == md and nps - npd <= 1 {
+        let todos = ps | pd
+        let izq = to_u64(1085102592571150095)
+        let der = izq << to_u64(4)
+        if (todos & izq) == to_u64(0) or (todos & der) == to_u64(0) {
+            let mut b = ps
+            let mut hay = false
+            while b != to_u64(0) {
+                let q = bit_bajo(b)
+                b = b & (b - to_u64(1))
+                if _pasado(p, fuerte, q) { hay = true }
+            }
+            if not hay {
+                return 40
+            }
+        }
+    }
+    return 64
+}
+
+fn _escalar(p: reglas.Posicion, e: Evaluador, v: i32) -> i32 {
+    if not e.escalar or v == 0 {
+        return v
+    }
+    let fuerte = if v > 0 { p.turno } else { 1 - p.turno }
+    return v * escala(p, fuerte) / 64
+}
+
+# ---- carrera de peones (regla del cuadrado) ----
+# Solo reyes y peones: jugadas que le faltan al peón imparable más rápido de c
+# para coronar (contando el turno), o 99.
+fn _imparable(p: reglas.Posicion, c: i32) -> i32 {
+    let rival = bit_bajo(p.bb[(1 - c) * 8 + 6])
+    let kf = rival & 7
+    let kr = rival >> 3
+    let propio = bit_bajo(p.bb[c * 8 + 6])
+    let mut mejor = 99
+    let mut b = p.bb[c * 8 + 1]
+    while b != to_u64(0) {
+        let q = bit_bajo(b)
+        b = b & (b - to_u64(1))
+        if _pasado(p, c, q) {
+            let f = q & 7
+            let r = q >> 3
+            let mut dp = if c == 0 { 7 - r } else { r }
+            if (c == 0 and r == 1) or (c == 1 and r == 6) { dp = dp - 1 }
+            let cr = if c == 0 { 7 } else { 0 }
+            # su propio rey adelante en la columna lo frena una jugada
+            let pf = propio & 7
+            let pr = propio >> 3
+            if pf == f and ((c == 0 and pr > r) or (c == 1 and pr < r)) { dp = dp + 1 }
+            let ke = max(abs(kf - f), abs(kr - cr))
+            let mueve = p.turno == c
+            let corre = if mueve { ke > dp } else { ke > dp + 1 }
+            if corre {
+                let t = if mueve { dp } else { dp + 1 }
+                if t < mejor { mejor = t }
+            }
+        }
+    }
+    return mejor
+}
+
+fn _carrera(p: reglas.Posicion, v: i32) -> i32 {
+    let piezas = p.bb[2] | p.bb[3] | p.bb[4] | p.bb[5] | p.bb[10] | p.bb[11] | p.bb[12] | p.bb[13]
+    if piezas != to_u64(0) or (p.bb[1] | p.bb[9]) == to_u64(0) {
+        return v
+    }
+    let a = _imparable(p, p.turno)
+    let b = _imparable(p, 1 - p.turno)
+    if a < 99 and a + 1 < b {
+        return v + 700 - a * 20
+    }
+    if b < 99 and b + 1 < a {
+        return v - 700 + b * 20
+    }
+    return v
+}
+
+fn _finales(p: reglas.Posicion, v: i32) -> i32 {
+    # v desde quien mueve
+    if v > 0 and no_puede_ganar(p, p.turno) {
+        return v / 16
+    }
+    if v < 0 and no_puede_ganar(p, 1 - p.turno) {
+        return v / 16
+    }
+    return v
+}
+
+# prender o apagar la red NNUE (la primera vez que se prende, se lee nnue.pesos)
+# usar otro archivo de red (se lee enseguida; si no está, no hay red)
+fn poner_red_nnue(e: Evaluador, ruta: str) {
+    e.nn_ruta = "" + ruta
+    e.hay_nn = false
+    match nnue.cargar(ruta) {
+        Ok(r) => {
+            e.nn = r
+            e.hay_nn = true
+        }
+        Err(x) => {}
+    }
+}
+
+fn usar_nnue(e: Evaluador, si: bool) {
+    e.usar_nn = si
+    if si and not e.hay_nn {
+        match nnue.cargar(e.nn_ruta) {
+            Ok(r) => {
+                e.nn = r
+                e.hay_nn = true
+            }
+            Err(x) => {}
+        }
+    }
+}
+
+# Rey solo contra material de mate: llevarlo al borde y acercar el propio rey.
+# 0 si no es el caso. Desde quien mueve.
+fn _rey_solo(p: reglas.Posicion) -> i32 {
+    for f in 0..2 {
+        let d = 1 - f
+        if bits_unos(p.bb[d * 8]) == 1 and bits_unos(p.bb[f * 8]) >= 2 {
+            let q = bits_unos(p.bb[f * 8 + 5])
+            let t = bits_unos(p.bb[f * 8 + 4])
+            let a = bits_unos(p.bb[f * 8 + 3])
+            let c = bits_unos(p.bb[f * 8 + 2])
+            if q > 0 or t > 0 or a >= 2 or (a >= 1 and c >= 1) {
+                let rd = bit_bajo(p.bb[d * 8 + 6])
+                let rf = bit_bajo(p.bb[f * 8 + 6])
+                let fd = rd & 7
+                let cd = rd >> 3
+                # lejos del centro (0..6) y cerca del rey propio (0..14)
+                let borde = max(3 - fd, fd - 4) + max(3 - cd, cd - 4)
+                let cerca = 14 - (abs((rf & 7) - fd) + abs((rf >> 3) - cd))
+                # un poco de material, para no regalar piezas sin dejar de buscar el mate
+                let pe = bits_unos(p.bb[f * 8 + 1])
+                let mat = min(300, 60 * q + 30 * t + 15 * (a + c) + 3 * pe)
+                let v = 4000 + 40 * borde + 15 * cerca + mat
+                return if p.turno == f { v } else { -v }
+            }
+        }
+    }
+    return 0
+}
+
+fn evaluar(p: reglas.Posicion, e: Evaluador) -> i32 {
+    let solo = bits_unos(p.bb[0]) == 1 or bits_unos(p.bb[8]) == 1
+    let rs = if solo { _rey_solo(p) } else { 0 }
+    if rs != 0 {
+        return rs
+    }
+    # rey solo contra solo peones: nunca vale tanto como tener ya una dama (si
+    # no, regala la dama porque "igual corona otro peón")
+    if solo {
+        return max(-3000, min(3000, _evaluar_base(p, e)))
+    }
+    return _evaluar_base(p, e)
+}
+
+fn _evaluar_base(p: reglas.Posicion, e: Evaluador) -> i32 {
+    if e.usar_nn and e.hay_nn {
+        let v = _carrera(p, nnue.valor(p, e.nn))
+        # con poco material, lo que se sabe de memoria: que no se puede ganar
+        if bits_unos(p.bb[0] | p.bb[8]) <= 6 {
+            return _finales(p, _escalar(p, e, v))
+        }
+        return _escalar(p, e, v)
+    }
+    # la afinada ya sabe de finales (y lo calcula sin recorrer el tablero otra vez)
+    if (e.modo == AFINADA() or (e.nueva and e.modo == A_MANO())) {
+        return _escalar(p, e, _carrera(p, rapida(p, e)))
+    }
+    return _finales(p, _escalar(p, e, _carrera(p, _evaluar(p, e))))
+}
+
+fn _evaluar(p: reglas.Posicion, e: Evaluador) -> i32 {
+    if e.modo == AFINADA() {
+        return afinada(p, e.pesos)
+    }
+    let base = if e.nueva { afinada(p, e.pesos) } else { a_mano(p, e) }
+    if e.modo == A_MANO() or not e.hay_red {
+        return base
+    }
+    return a_centipeones(_tanh(to_f32(base) / 400.0 + red_correccion(p, e.red)))
+}
+
+# ---- guardar y cargar la red de corrección ----
+# Texto: "red-ajedrez <ocultas>" y un número por línea: w1, b1, w2, b2.
+
+fn guardar_red(r: Red, ruta: str) -> Result<i32> {
+    let f = file_open(ruta, "w")?
+    f.write("red-ajedrez " + a_texto(r.ocultas) + "\n")?
+    let partes: Vec<str> = vec_new()
+    for i in 0..r.w1.len() { partes.push(a_texto(r.w1[i])) }
+    for i in 0..r.b1.len() { partes.push(a_texto(r.b1[i])) }
+    for i in 0..r.w2.len() { partes.push(a_texto(r.w2[i])) }
+    partes.push(a_texto(r.b2))
+    let n = partes.len()
+    f.write(texto.unir(partes, "\n") + "\n")?
+    f.close()
+    return Ok(n)
+}
+
+fn cargar_red(ruta: str) -> Result<Red> {
+    let f = file_open(ruta, "r")?
+    let todo = f.read_all()?
+    f.close()
+    let lineas = texto.lineas(todo)
+    let cabeza = texto.dividir_espacios(reglas.en(lineas, 0))
+    if reglas.en(cabeza, 0) != "red-ajedrez" {
+        return Err(ruta + " no es una red de ajedrez")
+    }
+    let n = int(reglas.en(cabeza, 1))?
+    let total = ENTRADAS() * n + n + n + 1
+    if lineas.len() < total + 1 {
+        return Err(ruta + ": le faltan números")
+    }
+    let r = Red { ocultas: n, w1: vec_new(ENTRADAS() * n), b1: vec_new(n), w2: vec_new(n), b2: 0.0, h: vec_new(n) }
+    let mut k = 1
+    for i in 0..ENTRADAS() * n {
+        r.w1.push(to_f32(texto.a_f64(reglas.en(lineas, k))?))
+        k = k + 1
+    }
+    for i in 0..n {
+        r.b1.push(to_f32(texto.a_f64(reglas.en(lineas, k))?))
+        k = k + 1
+    }
+    for i in 0..n {
+        r.w2.push(to_f32(texto.a_f64(reglas.en(lineas, k))?))
+        k = k + 1
+    }
+    r.b2 = to_f32(texto.a_f64(reglas.en(lineas, k))?)
+    for i in 0..n {
+        r.h.push(0.0)
+    }
+    return Ok(r)
+}
+
+# copia de una red (para mandarla a otra región)
+fn copiar_red(r: Red) -> Red {
+    let q = Red { ocultas: r.ocultas, w1: vec_new(r.w1.len()), b1: vec_new(r.ocultas), w2: vec_new(r.ocultas), b2: r.b2, h: vec_new(r.ocultas) }
+    for i in 0..r.w1.len() { q.w1.push(r.w1[i]) }
+    for i in 0..r.ocultas {
+        q.b1.push(r.b1[i])
+        q.w2.push(r.w2[i])
+        q.h.push(0.0)
+    }
+    return q
+}
+
+fn poner_red(e: Evaluador, r: Red) {
+    e.red = r
+    e.hay_red = true
+}
+
+# ---- evaluación afinada ----
+# Suma de rasgos con un peso de medio juego y otro de final, mezclados por fase
+# (24 con todas las piezas, 0 sin piezas). Rasgos:
+#   0..383   pieza en casilla (con su valor), 6 x 64, desde su bando
+#   384..391 peón pasado por fila
+#   392 aislado, 393 doblado, 394 pareja de alfiles, 395 torre en columna
+#   abierta, 396 semiabierta, 397..400 movilidad (C, A, T, D), 401 escudo
+#   del rey, 402 turno
+# pesos[k]: medio juego; pesos[k + RASGOS()]: final. afinar.scar los ajusta
+# (Texel) y quedan en evaluacion.pesos.
+
+fn RASGOS() -> i32 { return 403 }
+fn PESOS() -> str { return "evaluacion.pesos" }
+fn R_PASADO() -> i32 { return 384 }
+fn R_AISLADO() -> i32 { return 392 }
+fn R_DOBLADO() -> i32 { return 393 }
+fn R_ALFILES() -> i32 { return 394 }
+fn R_ABIERTA() -> i32 { return 395 }
+fn R_SEMIABIERTA() -> i32 { return 396 }
+fn R_MOVILIDAD() -> i32 { return 397 }
+fn R_ESCUDO() -> i32 { return 401 }
+fn R_TURNO() -> i32 { return 402 }
+
+fn pesos_de_fabrica(e: Evaluador) -> Vec<i32> {
+    let n = RASGOS()
+    let w: Vec<i32> = vec_new(2 * n)
+    for i in 0..2 * n {
+        w.push(0)
+    }
+    for t in 1..7 {
+        for k in 0..64 {
+            if t == 6 {
+                w[320 + k] = e.tablas[320 + k]
+                w[n + 320 + k] = e.rey_final[k]
+            } else {
+                let v = valor_pieza(t) + e.tablas[(t - 1) * 64 + k]
+                w[(t - 1) * 64 + k] = v
+                w[n + (t - 1) * 64 + k] = v
+            }
+        }
+    }
+    let pasado_mg = [0, 5, 5, 10, 20, 35, 60, 0]
+    let pasado_eg = [0, 10, 15, 25, 45, 70, 110, 0]
+    for r in 0..8 {
+        w[R_PASADO() + r] = pasado_mg[r]
+        w[n + R_PASADO() + r] = pasado_eg[r]
+    }
+    w[R_AISLADO()] = -10
+    w[n + R_AISLADO()] = -15
+    w[R_DOBLADO()] = -10
+    w[n + R_DOBLADO()] = -20
+    w[R_ALFILES()] = 30
+    w[n + R_ALFILES()] = 40
+    w[R_ABIERTA()] = 20
+    w[n + R_ABIERTA()] = 10
+    w[R_SEMIABIERTA()] = 10
+    w[n + R_SEMIABIERTA()] = 5
+    let mov_mg = [4, 4, 2, 1]
+    let mov_eg = [4, 5, 4, 2]
+    for i in 0..4 {
+        w[R_MOVILIDAD() + i] = mov_mg[i]
+        w[n + R_MOVILIDAD() + i] = mov_eg[i]
+    }
+    w[R_ESCUDO()] = 8
+    w[n + R_ESCUDO()] = 0
+    w[R_TURNO()] = 10
+    w[n + R_TURNO()] = 5
+    return w
+}
+
+fn _mov_caballo(i: i32) -> i32 {
+    if i == 0 { return 33 }
+    if i == 1 { return 31 }
+    if i == 2 { return 18 }
+    if i == 3 { return 14 }
+    if i == 4 { return -33 }
+    if i == 5 { return -31 }
+    if i == 6 { return -18 }
+    return -14
+}
+
+fn _mov_dir(i: i32) -> i32 {
+    if i == 0 { return 17 }
+    if i == 1 { return 15 }
+    if i == 2 { return -17 }
+    if i == 3 { return -15 }
+    if i == 4 { return 16 }
+    if i == 5 { return -16 }
+    if i == 6 { return 1 }
+    return -1
+}
+
+# a cuántas casillas llega la pieza de c (vacías o con una pieza rival)
+fn _movilidad(p: reglas.Posicion, c: i32, t: i32, col: i32) -> i32 {
+    let mut n = 0
+    if t == 2 {
+        for i in 0..8 {
+            let d = c + _mov_caballo(i)
+            if (d & 0x88) == 0 {
+                let q = p.t[d]
+                if q == 0 or reglas.color(q) != col { n = n + 1 }
+            }
+        }
+        return n
+    }
+    let desde = if t == 4 { 4 } else { 0 }
+    let hasta = if t == 3 { 4 } else { 8 }
+    for i in desde..hasta {
+        let paso = _mov_dir(i)
+        let mut d = c + paso
+        let mut sigue = true
+        while sigue and (d & 0x88) == 0 {
+            let q = p.t[d]
+            if q == 0 {
+                n = n + 1
+                d = d + paso
+            } else {
+                if reglas.color(q) != col { n = n + 1 }
+                sigue = false
+            }
+        }
+    }
+    return n
+}
+
+# rasgos de la posición desde las blancas: [medio juego, final, fase]; con
+# `anotar`, deja cada rasgo y su cuenta en idx/cuenta
+fn rasgos(p: reglas.Posicion, w: Vec<i32>, anotar: bool, idx: Vec<i32>, cuenta: Vec<i32>) -> Vec<i32> {
+    let z = trabajo()
+    rasgos_en(p, w, anotar, idx, cuenta, z)
+    return [z[0], z[1], z[2], z[3], z[4], z[5], z[6], z[7]]
+}
+
+# z: fila de trabajo reutilizada; el resultado queda en z[0..8]: mg, eg, fase,
+# blancas pueden ganar, negras pueden ganar, piezas b, piezas n, peones
+fn trabajo() -> Vec<i32> {
+    let z: Vec<i32> = vec_new(58)
+    for i in 0..58 { z.push(0) }
+    return z
+}
+
+fn rasgos_en(p: reglas.Posicion, w: Vec<i32>, anotar: bool, idx: Vec<i32>, cuenta: Vec<i32>, z: Vec<i32>) {
+    let n = RASGOS()
+    let mut mg = 0
+    let mut eg = 0
+    let mut fase = 0
+    # peones por columna: cuántos, y la fila más adelantada / más atrasada
+    # la fila más alta con un peón negro en cada columna (para los blancos
+    # pasados) y la más baja con un peón blanco (para los negros pasados)
+    # cuántas piezas de cada tipo tiene cada bando (para los finales)
+    for i in 8..58 { z[i] = 0 }
+    for i in 0..8 { z[24 + i] = -1 z[32 + i] = 8 }
+    let mut peones = p.bb[1] | p.bb[9]
+    while peones != 0 {
+        let sq = bit_bajo(peones)
+        peones = peones & (peones - 1)
+        let c = reglas.de64(sq)
+        let pz = p.t[c]
+        if pz != 0 {
+            let col = reglas.color(pz)
+            let x = reglas.columna(c)
+            let f = reglas.fila(c)
+            z[8 + col * 8 + x] = z[8 + col * 8 + x] + 1
+            if col == 1 and f > z[24 + x] { z[24 + x] = f }
+            if col == 0 and f < z[32 + x] { z[32 + x] = f }
+        }
+    }
+    let mut todas = p.bb[0] | p.bb[8]
+    while todas != 0 {
+        let sq = bit_bajo(todas)
+        todas = todas & (todas - 1)
+        let c = reglas.de64(sq)
+        let pz = p.t[c]
+        if pz != 0 {
+            let t = reglas.tipo(pz)
+            let col = reglas.color(pz)
+            z[42 + col * 7 + t] = z[42 + col * 7 + t] + 1
+            let s = if col == 0 { 1 } else { -1 }
+            let f = reglas.fila(c)
+            let x = reglas.columna(c)
+            # pieza en casilla
+            let k = (t - 1) * 64 + (if col == 0 { (7 - f) * 8 + x } else { f * 8 + x })
+            mg = mg + s * w[k]
+            eg = eg + s * w[n + k]
+            if anotar { idx.push(k) cuenta.push(s) }
+            if t == 2 or t == 3 { fase = fase + 1 }
+            if t == 4 { fase = fase + 2 }
+            if t == 5 { fase = fase + 4 }
+            if t == 3 { z[40 + col] = z[40 + col] + 1 }
+            if t == 1 {
+                # pasado: ningún peón rival delante en su columna ni en las vecinas
+                let mut pasado = true
+                let mut aislado = true
+                for dx in 0..3 {
+                    let xx = x + dx - 1
+                    if xx >= 0 and xx < 8 {
+                        if col == 0 and z[24 + xx] > f { pasado = false }
+                        if col == 1 and z[32 + xx] < f { pasado = false }
+                        if dx != 1 and z[8 + col * 8 + xx] > 0 { aislado = false }
+                    }
+                }
+                if pasado {
+                    let r = if col == 0 { f } else { 7 - f }
+                    mg = mg + s * w[R_PASADO() + r]
+                    eg = eg + s * w[n + R_PASADO() + r]
+                    if anotar { idx.push(R_PASADO() + r) cuenta.push(s) }
+                }
+                if aislado {
+                    mg = mg + s * w[R_AISLADO()]
+                    eg = eg + s * w[n + R_AISLADO()]
+                    if anotar { idx.push(R_AISLADO()) cuenta.push(s) }
+                }
+            } else if t >= 2 and t <= 5 {
+                let mv = bits_unos(reglas.ataques(p, sq, t, col) & (p.bb[col * 8] ^ 0xFFFFFFFFFFFFFFFF))
+                let km = R_MOVILIDAD() + t - 2
+                mg = mg + s * mv * w[km]
+                eg = eg + s * mv * w[n + km]
+                if anotar { idx.push(km) cuenta.push(s * mv) }
+                if t == 4 {
+                    let propios = z[8 + col * 8 + x]
+                    let ajenos = z[8 + (1 - col) * 8 + x]
+                    if propios == 0 and ajenos == 0 {
+                        mg = mg + s * w[R_ABIERTA()]
+                        eg = eg + s * w[n + R_ABIERTA()]
+                        if anotar { idx.push(R_ABIERTA()) cuenta.push(s) }
+                    } else if propios == 0 {
+                        mg = mg + s * w[R_SEMIABIERTA()]
+                        eg = eg + s * w[n + R_SEMIABIERTA()]
+                        if anotar { idx.push(R_SEMIABIERTA()) cuenta.push(s) }
+                    }
+                }
+            } else if t == 6 {
+                # escudo: peones propios en las tres casillas de delante
+                let adelante = if col == 0 { 16 } else { -16 }
+                let mut escudo = 0
+                for dx in 0..3 {
+                    let d = c + adelante + dx - 1
+                    if (d & 0x88) == 0 and p.t[d] == reglas.pieza(1, col) {
+                        escudo = escudo + 1
+                    }
+                }
+                if escudo > 0 {
+                    mg = mg + s * escudo * w[R_ESCUDO()]
+                    eg = eg + s * escudo * w[n + R_ESCUDO()]
+                    if anotar { idx.push(R_ESCUDO()) cuenta.push(s * escudo) }
+                }
+            }
+        }
+    }
+    # doblados: cada peón de más en una columna
+    for col in 0..2 {
+        let s = if col == 0 { 1 } else { -1 }
+        let mut d = 0
+        for x in 0..8 {
+            if z[8 + col * 8 + x] > 1 { d = d + z[8 + col * 8 + x] - 1 }
+        }
+        if d > 0 {
+            mg = mg + s * d * w[R_DOBLADO()]
+            eg = eg + s * d * w[n + R_DOBLADO()]
+            if anotar { idx.push(R_DOBLADO()) cuenta.push(s * d) }
+        }
+        if z[40 + col] >= 2 {
+            mg = mg + s * w[R_ALFILES()]
+            eg = eg + s * w[n + R_ALFILES()]
+            if anotar { idx.push(R_ALFILES()) cuenta.push(s) }
+        }
+    }
+    let st = if p.turno == 0 { 1 } else { -1 }
+    mg = mg + st * w[R_TURNO()]
+    eg = eg + st * w[n + R_TURNO()]
+    if anotar { idx.push(R_TURNO()) cuenta.push(st) }
+    let mut pb = 0
+    let mut pn = 0
+    for t in 1..6 {
+        pb = pb + z[42 + t]
+        pn = pn + z[42 + 7 + t]
+    }
+    z[0] = mg
+    z[1] = eg
+    z[2] = min(fase, 24)
+    z[3] = _gana(z, 42, 0)
+    z[4] = _gana(z, 42, 1)
+    z[5] = pb
+    z[6] = pn
+    z[7] = z[42 + 1] + z[42 + 8]
+}
+
+# 1 si el bando col puede dar mate por material (ver no_puede_ganar), 0 si no
+fn _gana(n: Vec<i32>, o: i32, col: i32) -> i32 {
+    let b = o + col * 7
+    if n[b + 1] > 0 or n[b + 4] > 0 or n[b + 5] > 0 {
+        return 1
+    }
+    let menores = n[b + 2] + n[b + 3]
+    if menores <= 1 or (menores == 2 and n[b + 2] == 2) {
+        return 0
+    }
+    return 1
+}
+
+# la cuenta completa (sin incremental ni caché), con los finales: para comparar
+fn completa(p: reglas.Posicion, e: Evaluador) -> i32 {
+    return _afinada(p, e.pesos, e.kpk, trabajo())
+}
+
+fn afinada(p: reglas.Posicion, w: Vec<i32>) -> i32 {
+    return _afinada(p, w, vec_new(), trabajo())
+}
+
+# los finales que se saben de memoria (finales.scar); r de rasgos, v desde las blancas
+fn _especiales(p: reglas.Posicion, r: Vec<i32>, v: i32, kpk: Vec<i32>) -> i32 {
+    if r[5] + r[6] == 1 and r[7] == 1 and kpk.len() > 0 {
+        # rey y peón contra rey
+        for i in 0..64 {
+            let pz = p.t[reglas.de64(i)]
+            if pz != 0 and reglas.tipo(pz) == 1 {
+                let x = finales.kpk_valor(kpk, p, reglas.color(pz), i)
+                return if p.turno == 0 { x } else { -x }
+            }
+        }
+    }
+    if r[6] == 0 and r[3] == 1 and r[5] > 0 { return v + finales.arrinconar(p, 0) }
+    if r[5] == 0 and r[4] == 1 and r[6] > 0 { return v + finales.arrinconar(p, 1) }
+    return v
+}
+
+fn PEONES() -> i32 { return 16384 }
+
+# cambiar los pesos de un evaluador (así las posiciones rearman su suma)
+fn poner_pesos(e: Evaluador, w: Vec<i32>) {
+    e.pesos = w
+    e.ver = e.ver + 1
+    for i in 0..PEONES() { e.pk[i] = 0 }
+}
+
+# arma en p la suma incremental de pieza-en-casilla con los pesos de e
+fn preparar(p: reglas.Posicion, e: Evaluador) {
+    let n = RASGOS()
+    if p.pst.len() == 0 {
+        for i in 0..15 * 64 * 2 { p.pst.push(0) }
+    }
+    for col in 0..2 {
+        let sg = if col == 0 { 1 } else { -1 }
+        for t in 1..7 {
+            let pz = reglas.pieza(t, col)
+            for s in 0..64 {
+                let f = s >> 3
+                let x = s & 7
+                let k = (t - 1) * 64 + (if col == 0 { (7 - f) * 8 + x } else { f * 8 + x })
+                p.pst[(pz * 64 + s) * 2] = sg * e.pesos[k]
+                p.pst[(pz * 64 + s) * 2 + 1] = sg * e.pesos[n + k]
+            }
+        }
+    }
+    let mut mg = 0
+    let mut eg = 0
+    for s in 0..64 {
+        let pz = p.t[reglas.de64(s)]
+        if pz != 0 {
+            mg = mg + p.pst[(pz * 64 + s) * 2]
+            eg = eg + p.pst[(pz * 64 + s) * 2 + 1]
+        }
+    }
+    p.mg = mg
+    p.eg = eg
+    p.pst_ver = e.ver
+}
+
+fn COLUMNA() -> u64 { return 0x0101010101010101 }
+
+# pasados, aislados y doblados (solo dependen de los peones): a la caché
+fn _peones(p: reglas.Posicion, e: Evaluador, i: i32) {
+    let n = RASGOS()
+    let mut mg = 0
+    let mut eg = 0
+    for col in 0..2 {
+        let sg = if col == 0 { 1 } else { -1 }
+        let mios = p.bb[col * 8 + 1]
+        let suyos = p.bb[(1 - col) * 8 + 1]
+        let mut x = mios
+        while x != 0 {
+            let s = bit_bajo(x)
+            x = x & (x - 1)
+            let f = s >> 3
+            let c = s & 7
+            # delante: filas más arriba (blancas) o más abajo (negras)
+            let delante = if col == 0 { 0xFFFFFFFFFFFFFFFF << to_u64((f + 1) * 8) } else { (to_u64(1) << to_u64(f * 8)) - to_u64(1) }
+            let mut vecinas: u64 = 0
+            if c > 0 { vecinas = vecinas | (COLUMNA() << to_u64(c - 1)) }
+            if c < 7 { vecinas = vecinas | (COLUMNA() << to_u64(c + 1)) }
+            let tres = vecinas | (COLUMNA() << to_u64(c))
+            if (suyos & tres & delante) == 0 {
+                let r = if col == 0 { f } else { 7 - f }
+                mg = mg + sg * e.pesos[R_PASADO() + r]
+                eg = eg + sg * e.pesos[n + R_PASADO() + r]
+            }
+            if (mios & vecinas) == 0 {
+                mg = mg + sg * e.pesos[R_AISLADO()]
+                eg = eg + sg * e.pesos[n + R_AISLADO()]
+            }
+        }
+        let mut d = 0
+        for c in 0..8 {
+            let k = bits_unos(mios & (COLUMNA() << to_u64(c)))
+            if k > 1 { d = d + k - 1 }
+        }
+        if d > 0 {
+            mg = mg + sg * d * e.pesos[R_DOBLADO()]
+            eg = eg + sg * d * e.pesos[n + R_DOBLADO()]
+        }
+    }
+    e.pmg[i] = mg
+    e.peg[i] = eg
+}
+
+# evaluación afinada rápida: igual que rasgos_en (lo revisa prueba_motor), con
+# pieza-casilla incremental, peones en caché y bitboards
+fn rapida(p: reglas.Posicion, e: Evaluador) -> i32 {
+    if p.pst_ver != e.ver { preparar(p, e) }
+    let n = RASGOS()
+    let mut mg = p.mg
+    let mut eg = p.eg
+    let wp = p.bb[1]
+    let bp = p.bb[9]
+    let clave = mult_ciclica(wp ^ 0x9E3779B97F4A7C15, 0xBF58476D1CE4E5B9) ^ mult_ciclica(bp ^ 0x94D049BB133111EB, 0xD6E8FEB86659FD93)
+    let i = to_i32(clave >> to_u64(50))
+    if e.pk[i] != clave {
+        _peones(p, e, i)
+        e.pk[i] = clave
+    }
+    mg = mg + e.pmg[i]
+    eg = eg + e.peg[i]
+    for col in 0..2 {
+        let sg = if col == 0 { 1 } else { -1 }
+        let o = col * 8
+        let libres = p.bb[o] ^ 0xFFFFFFFFFFFFFFFF
+        let mios = p.bb[o + 1]
+        let suyos = p.bb[8 - o + 1]
+        for t in 2..6 {
+            let km = R_MOVILIDAD() + t - 2
+            let mut x = p.bb[o + t]
+            while x != 0 {
+                let s = bit_bajo(x)
+                x = x & (x - 1)
+                let mv = bits_unos(reglas.ataques(p, s, t, col) & libres)
+                mg = mg + sg * mv * e.pesos[km]
+                eg = eg + sg * mv * e.pesos[n + km]
+                if t == 4 {
+                    let colm = COLUMNA() << to_u64(s & 7)
+                    if (mios & colm) == 0 and (suyos & colm) == 0 {
+                        mg = mg + sg * e.pesos[R_ABIERTA()]
+                        eg = eg + sg * e.pesos[n + R_ABIERTA()]
+                    } else if (mios & colm) == 0 {
+                        mg = mg + sg * e.pesos[R_SEMIABIERTA()]
+                        eg = eg + sg * e.pesos[n + R_SEMIABIERTA()]
+                    }
+                }
+            }
+        }
+        # escudo: peones propios en las tres casillas de delante del rey
+        let r = bit_bajo(p.bb[o + 6])
+        if r < 64 {
+            let f = (r >> 3) + (if col == 0 { 1 } else { -1 })
+            if f >= 0 and f < 8 {
+                let c = r & 7
+                let mut m: u64 = 0
+                for dx in 0..3 {
+                    let cc = c + dx - 1
+                    if cc >= 0 and cc < 8 { m = m | reglas.bit(f * 8 + cc) }
+                }
+                let esc = bits_unos(mios & m)
+                if esc > 0 {
+                    mg = mg + sg * esc * e.pesos[R_ESCUDO()]
+                    eg = eg + sg * esc * e.pesos[n + R_ESCUDO()]
+                }
+            }
+        }
+        if bits_unos(p.bb[o + 3]) >= 2 {
+            mg = mg + sg * e.pesos[R_ALFILES()]
+            eg = eg + sg * e.pesos[n + R_ALFILES()]
+        }
+        for t in 1..7 {
+            e.z[42 + col * 7 + t] = bits_unos(p.bb[o + t])
+        }
+    }
+    let st = if p.turno == 0 { 1 } else { -1 }
+    mg = mg + st * e.pesos[R_TURNO()]
+    eg = eg + st * e.pesos[n + R_TURNO()]
+    let fase = e.z[44] + e.z[45] + e.z[51] + e.z[52] + 2 * (e.z[46] + e.z[53]) + 4 * (e.z[47] + e.z[54])
+    e.z[0] = mg
+    e.z[1] = eg
+    e.z[2] = min(fase, 24)
+    e.z[3] = _gana(e.z, 42, 0)
+    e.z[4] = _gana(e.z, 42, 1)
+    e.z[5] = e.z[43] + e.z[44] + e.z[45] + e.z[46] + e.z[47]
+    e.z[6] = e.z[50] + e.z[51] + e.z[52] + e.z[53] + e.z[54]
+    e.z[7] = e.z[43] + e.z[50]
+    let mut v = (e.z[0] * e.z[2] + e.z[1] * (24 - e.z[2])) / 24
+    if e.z[5] <= 3 or e.z[6] <= 3 { v = _especiales(p, e.z, v, e.kpk) }
+    if v > 0 and e.z[3] == 0 { v = v / 16 }
+    if v < 0 and e.z[4] == 0 { v = v / 16 }
+    return if p.turno == 0 { v } else { -v }
+}
+
+fn _afinada(p: reglas.Posicion, w: Vec<i32>, kpk: Vec<i32>, r: Vec<i32>) -> i32 {
+    let vacio: Vec<i32> = vec_new()
+    rasgos_en(p, w, false, vacio, vacio, r)
+    let mut v = (r[0] * r[2] + r[1] * (24 - r[2])) / 24
+    if r[5] <= 3 or r[6] <= 3 { v = _especiales(p, r, v, kpk) }
+    # quien no puede dar mate no tiene ventaja (ver _finales)
+    if v > 0 and r[3] == 0 { v = v / 16 }
+    if v < 0 and r[4] == 0 { v = v / 16 }
+    return if p.turno == 0 { v } else { -v }
+}
+
+fn guardar_pesos(w: Vec<i32>, ruta: str) -> Result<i32> {
+    let f = file_open(ruta, "w")?
+    let partes: Vec<str> = vec_new()
+    partes.push("evaluacion-ajedrez " + a_texto(RASGOS()))
+    for i in 0..w.len() { partes.push(a_texto(w[i])) }
+    f.write(texto.unir(partes, "\n") + "\n")?
+    f.close()
+    return Ok(w.len())
+}
+
+fn cargar_pesos(ruta: str) -> Result<Vec<i32>> {
+    let f = file_open(ruta, "r")?
+    let todo = f.read_all()?
+    f.close()
+    let lineas = texto.lineas(todo)
+    let cabeza = texto.dividir_espacios(reglas.en(lineas, 0))
+    if reglas.en(cabeza, 0) != "evaluacion-ajedrez" or reglas.en(cabeza, 1) != a_texto(RASGOS()) {
+        return Err(ruta + " no son pesos de esta evaluación")
+    }
+    let w: Vec<i32> = vec_new(2 * RASGOS())
+    for i in 0..2 * RASGOS() {
+        w.push(int(texto.recortar(reglas.en(lineas, i + 1)))?)
+    }
+    return Ok(w)
+}

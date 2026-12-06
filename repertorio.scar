@@ -1,0 +1,115 @@
+# Repertorio hecho a mano, consultado antes que el libro de la base. Blancas:
+# 1.e4 casi siempre, a veces 1.d4; negras: Caro-Kann y Petrov contra 1.e4,
+# Eslava o Gambito de Dama rehusado contra 1.d4. Cada línea va en UCI desde la
+# posición inicial, con su peso.
+use "reglas"
+use "texto"
+use "libro"
+
+fn _blancas() -> Vec<str> {
+    return [
+        # 1.e4 e5: Ruy López cerrada y Berlín; contra la Petrov y la Philidor
+        "3 e2e4 e7e5 g1f3 b8c6 f1b5 a7a6 b5a4 g8f6 e1g1 f8e7 f1e1 b7b5 a4b3 d7d6 c2c3 e8g8 h2h3",
+        "2 e2e4 e7e5 g1f3 b8c6 f1b5 g8f6 e1g1 f6e4 d2d4 e4d6 b5c6 d7c6 d4e5 d6f5 d1d8 e8d8",
+        "2 e2e4 e7e5 g1f3 g8f6 f3e5 d7d6 e5f3 f6e4 d2d4 d6d5 f1d3",
+        "1 e2e4 e7e5 g1f3 d7d6 d2d4 e5d4 f3d4 g8f6 b1c3 f8e7",
+        # Siciliana abierta: Najdorf (ataque inglés), Sveshnikov, Taimanov, dragón acelerado
+        "3 e2e4 c7c5 g1f3 d7d6 d2d4 c5d4 f3d4 g8f6 b1c3 a7a6 c1e3 e7e5 d4b3",
+        "2 e2e4 c7c5 g1f3 b8c6 d2d4 c5d4 f3d4 g8f6 b1c3 e7e5 d4b5 d7d6 c1g5 a7a6 b5a3",
+        "2 e2e4 c7c5 g1f3 e7e6 d2d4 c5d4 f3d4 b8c6 b1c3 d8c7 c1e3 a7a6 f1d3",
+        "1 e2e4 c7c5 g1f3 g7g6 d2d4 c5d4 f3d4 b8c6 b1c3 f8g7 c1e3 g8f6 f1c4",
+        # Francesa clásica y Winawer
+        "2 e2e4 e7e6 d2d4 d7d5 b1c3 g8f6 c1g5 f8e7 e4e5 f6d7 g5e7 d8e7 f2f4",
+        "2 e2e4 e7e6 d2d4 d7d5 b1c3 f8b4 e4e5 c7c5 a2a3 b4c3 b2c3 g8e7",
+        # Caro-Kann avance, escandinava, Pirc, moderna, Alekhine
+        "2 e2e4 c7c6 d2d4 d7d5 e4e5 c8f5 g1f3 e7e6 f1e2 c6c5 e1g1",
+        "1 e2e4 d7d5 e4d5 d8d5 b1c3 d5a5 d2d4 g8f6 g1f3 c8f5",
+        "1 e2e4 d7d6 d2d4 g8f6 b1c3 g7g6 g1f3 f8g7 f1e2 e8g8 e1g1",
+        "1 e2e4 g7g6 d2d4 f8g7 b1c3 d7d6 g1f3 g8f6 f1e2 e8g8 e1g1",
+        "1 e2e4 g8f6 e4e5 f6d5 d2d4 d7d6 g1f3",
+        # 1.d4: Gambito de Dama rehusado, Eslava, Nimzo-india, india de rey, Benoni
+        "1 d2d4 d7d5 c2c4 e7e6 b1c3 g8f6 c1g5 f8e7 e2e3 e8g8 g1f3",
+        "1 d2d4 d7d5 c2c4 c7c6 g1f3 g8f6 b1c3 d5c4 a2a4 c8f5 e2e3 e7e6 f1c4",
+        "1 d2d4 g8f6 c2c4 e7e6 b1c3 f8b4 d1c2 e8g8 a2a3 b4c3 c2c3",
+        "1 d2d4 g8f6 c2c4 g7g6 b1c3 f8g7 e2e4 d7d6 g1f3 e8g8 f1e2 e7e5 e1g1",
+        "1 d2d4 g8f6 c2c4 c7c5 d4d5 e7e6 b1c3 e6d5 c4d5 d7d6 e2e4 g7g6 g1f3",
+    ]
+}
+
+fn _negras() -> Vec<str> {
+    return [
+        # contra 1.e4: Caro-Kann (clásica, avance, cambio, Panov, dos caballos)
+        "4 e2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 c8f5 e4g3 f5g6 h2h4 h7h6 g1f3 b8d7 h4h5 g6h7 f1d3 h7d3 d1d3 e7e6",
+        "2 e2e4 c7c6 d2d4 d7d5 b1d2 d5e4 d2e4 c8f5 e4g3 f5g6 h2h4 h7h6 g1f3 b8d7",
+        "2 e2e4 c7c6 d2d4 d7d5 e4e5 c8f5 g1f3 e7e6 f1e2 c6c5 e1g1 b8c6",
+        "2 e2e4 c7c6 d2d4 d7d5 e4d5 c6d5 f1d3 b8c6 c2c3 g8f6 c1f4 c8g4",
+        "2 e2e4 c7c6 d2d4 d7d5 e4d5 c6d5 c2c4 g8f6 b1c3 e7e6 g1f3 f8e7",
+        "2 e2e4 c7c6 b1c3 d7d5 g1f3 c8g4 h2h3 g4f3 d1f3 e7e6",
+        "1 e2e4 c7c6 c2c4 d7d5 e4d5 c6d5 c4d5 g8f6",
+        # contra 1.e4: Petrov (y lo que viene si las blancas no juegan 2.Cf3)
+        "3 e2e4 e7e5 g1f3 g8f6 f3e5 d7d6 e5f3 f6e4 d2d4 d6d5 f1d3 b8c6 e1g1 f8e7",
+        "2 e2e4 e7e5 g1f3 g8f6 d2d4 f6e4 f1d3 d7d5 f3e5 b8d7",
+        "2 e2e4 e7e5 g1f3 g8f6 b1c3 b8c6 f1b5 f8b4 e1g1 e8g8 d2d3 d7d6",
+        "1 e2e4 e7e5 b1c3 g8f6 g1f3 b8c6",
+        "1 e2e4 e7e5 f1c4 g8f6 d2d3 c7c6",
+        # contra 1.d4: Eslava y Gambito de Dama rehusado; contra el sistema Londres
+        "3 d2d4 d7d5 c2c4 c7c6 g1f3 g8f6 b1c3 d5c4 a2a4 c8f5 e2e3 e7e6 f1c4 f8b4 e1g1",
+        "2 d2d4 d7d5 c2c4 c7c6 g1f3 g8f6 e2e3 c8f5 b1c3 e7e6",
+        "2 d2d4 d7d5 c2c4 e7e6 b1c3 g8f6 c1g5 f8e7 e2e3 e8g8 g1f3 h7h6 g5h4 b7b6",
+        "2 d2d4 d7d5 g1f3 g8f6 c2c4 c7c6",
+        "2 d2d4 d7d5 c1f4 g8f6 e2e3 c7c5 c2c3 b8c6 g1f3",
+        # contra 1.c4 y 1.Cf3
+        "2 c2c4 e7e5 b1c3 g8f6 g1f3 b8c6 g2g3 d7d5 c4d5 f6d5",
+        "2 g1f3 d7d5 d2d4 g8f6 c2c4 c7c6",
+        "1 g1f3 d7d5 g2g3 g8f6 f1g2 c7c6 e1g1 c8g4",
+    ]
+}
+
+# El libro del repertorio de un color (0 blancas, 1 negras): cada línea se anota
+# como tablas (así cuenta como "buena": ver libro.PISO) tantas veces como su peso.
+fn libro_de(color: i32) -> libro.Libro {
+    let l = libro.nuevo(40, 1 << 16)
+    let lineas = if color == 0 { _blancas() } else { _negras() }
+    for i in 0..lineas.len() {
+        let s = reglas.en(lineas, i)
+        let ws = texto.dividir_espacios(s)
+        let peso: i32 = match int(reglas.en(ws, 0)) {
+            Ok(n) => n
+            Err(e) => 1
+        }
+        let jugadas = texto.subtexto(s, len(reglas.en(ws, 0)) + 1, len(s))
+        for k in 0..peso * 2 {
+            libro.anotar_linea(l, "1/2-1/2 " + jugadas)
+        }
+    }
+    return l
+}
+
+# ¿cuántas jugadas de la línea i (de ese color) se pudieron leer? (para la prueba)
+fn largo_valido(color: i32, i: i32) -> Vec<i32> {
+    let lineas = if color == 0 { _blancas() } else { _negras() }
+    let ws = texto.dividir_espacios(reglas.en(lineas, i))
+    let p = reglas.inicial()
+    let mut n = 0
+    let mut sigue = true
+    for k in 1..ws.len() {
+        if sigue {
+            let m = libro.de_uci(p, reglas.en(ws, k))
+            if m < 0 or not reglas.hacer(p, m) {
+                sigue = false
+            } else {
+                n = n + 1
+            }
+        }
+    }
+    return [n, ws.len() - 1, lineas.len()]
+}
+
+# La jugada del repertorio para quien mueve en p (que es SCAR), o 0. libros:
+# [blancas, negras] de libro_de.
+fn consultar(blancas: libro.Libro, negras: libro.Libro, p: reglas.Posicion) -> libro.Consulta {
+    if p.turno == 0 {
+        return libro.consultar(blancas, p, 2)
+    }
+    return libro.consultar(negras, p, 2)
+}

@@ -1,0 +1,139 @@
+# NNUE: 768 entradas por bando -> H x2 -> 1, en enteros (i16).
+# Cada bando tiene su acumulador; reglas._fijar lo actualiza al mover.
+# Salida: b2 + w2 · crelu(propio) + w2' · crelu(rival), a centipeones con ESCALA.
+use "reglas"
+use "texto"
+
+fn QA() -> i32 { return 255 }
+# QB: escala de w2. Las redes nuevas usan 128 (más precisión en la salida);
+# las viejas guardadas con 64 se leen igual (el archivo dice cuál usa)
+fn QB() -> i32 { return 128 }
+fn ESCALA() -> i32 { return 400 }
+fn ENTRADAS() -> i32 { return 768 }
+# buckets por rey de las redes nuevas (ver reglas.nn_cubeta); las viejas: 1
+fn CUBETAS() -> i32 { return 4 }
+fn RUTA() -> str { return "nnue.pesos" }
+
+struct Red {
+    h: i32
+    # w1[entrada * h + i], b1[i], w2[0..2h], b2
+    w1: Vec<i16>
+    b1: Vec<i16>
+    w2: Vec<i16>
+    b2: i32
+    # la escala de w2 con que se guardó (64 las viejas, 128 las nuevas)
+    qb: i32
+    # buckets por rey (w1 tiene nb * 768 filas)
+    nb: i32
+    # cambia con cada red cargada (para que las posiciones rearmen el acumulador)
+    ver: i32
+}
+
+fn vacia() -> Red {
+    return Red { h: 0, w1: vec_new(), b1: vec_new(), w2: vec_new(), b2: 0, ver: 0, qb: QB(), nb: 1 }
+}
+
+fn guardar(r: Red, ruta: str) -> Result<i32> {
+    let f = file_open(ruta, "w")?
+    let partes: Vec<str> = vec_new()
+    partes.push("nnue-ajedrez " + a_texto(ENTRADAS()) + " " + a_texto(r.h) + " " + a_texto(r.qb) + " " + a_texto(r.nb))
+    for i in 0..r.w1.len() { partes.push(a_texto(to_i32(r.w1[i]))) }
+    for i in 0..r.b1.len() { partes.push(a_texto(to_i32(r.b1[i]))) }
+    for i in 0..r.w2.len() { partes.push(a_texto(to_i32(r.w2[i]))) }
+    partes.push(a_texto(r.b2))
+    f.write(texto.unir(partes, "\n") + "\n")?
+    f.close()
+    return Ok(r.h)
+}
+
+fn cargar(ruta: str) -> Result<Red> {
+    let f = file_open(ruta, "r")?
+    let todo = f.read_all()?
+    f.close()
+    let lineas = texto.lineas(todo)
+    let cabeza = texto.dividir_espacios(reglas.en(lineas, 0))
+    if reglas.en(cabeza, 0) != "nnue-ajedrez" or reglas.en(cabeza, 1) != a_texto(ENTRADAS()) {
+        return Err(ruta + " no es una red de este motor")
+    }
+    let h = int(reglas.en(cabeza, 2))?
+    let mut nb = 1
+    if cabeza.len() >= 5 {
+        nb = int(reglas.en(cabeza, 4))?
+    }
+    let r = Red { h: h, w1: vec_new(nb * ENTRADAS() * h), b1: vec_new(h), w2: vec_new(2 * h), b2: 0, ver: 1 + to_i32(rand() * 1000000000.0), qb: 64, nb: nb }
+    if cabeza.len() >= 4 {
+        r.qb = int(reglas.en(cabeza, 3))?
+    }
+    let mut k = 1
+    for i in 0..nb * ENTRADAS() * h {
+        r.w1.push(to_i16(int(texto.recortar(reglas.en(lineas, k)))?))
+        k = k + 1
+    }
+    for i in 0..h {
+        r.b1.push(to_i16(int(texto.recortar(reglas.en(lineas, k)))?))
+        k = k + 1
+    }
+    for i in 0..2 * h {
+        r.w2.push(to_i16(int(texto.recortar(reglas.en(lineas, k)))?))
+        k = k + 1
+    }
+    r.b2 = int(texto.recortar(reglas.en(lineas, k)))?
+    return Ok(r)
+}
+
+# arma en p el acumulador de cero, con una copia de W1 (para que reglas._fijar
+# lo pueda llevar al día sin saber de la red)
+fn preparar(p: reglas.Posicion, r: Red) {
+    let h = r.h
+    if p.nn_w1.len() != r.w1.len() {
+        while p.nn_w1.len() > 0 { p.nn_w1.pop() }
+        for i in 0..r.w1.len() { p.nn_w1.push(to_i16(0)) }
+    }
+    p.nn_nb = r.nb
+    p.nn_w1.copiar(r.w1)
+    if p.nn_h != h {
+        # otro tamaño de red: la pila se arma de nuevo
+        while p.acc.len() > 0 { p.acc.pop() }
+        while p.nn_listo.len() > 0 { p.nn_listo.pop() }
+        while p.nn_ncamb.len() > 0 { p.nn_ncamb.pop() }
+        while p.nn_camb.len() > 0 { p.nn_camb.pop() }
+        p.nn_h = h
+    }
+    reglas.nn_lugar(p, p.nn_k)
+    for i in 0..p.nn_listo.len() { p.nn_listo[i] = 0 }
+    _rearmar(p, r)
+    p.nn_ver = r.ver
+}
+
+# el lugar de arriba de la pila, de cero (b1 + las filas de todas las piezas)
+fn _rearmar(p: reglas.Posicion, r: Red) {
+    let h = r.h
+    let a = p.nn_k * 2 * h
+    reglas.nn_cubetas_de(p, p.nn_k)
+    p.nn_rehacer[p.nn_k] = 0
+    for i in 0..h {
+        p.acc[a + i] = r.b1[i]
+        p.acc[a + h + i] = r.b1[i]
+    }
+    for s in 0..64 {
+        let pz = p.t[reglas.de64(s)]
+        if pz != 0 {
+            reglas.nn_sumar(p, pz, s, 1)
+        }
+    }
+    p.nn_listo[p.nn_k] = 1
+    p.nn_ncamb[p.nn_k] = 0
+}
+
+# lo que vale la posición para quien mueve, en centipeones
+fn valor(p: reglas.Posicion, r: Red) -> i32 {
+    if p.nn_ver != r.ver { preparar(p, r) }
+    if not reglas.nn_al_dia(p) { _rearmar(p, r) }
+    let h = r.h
+    let a = p.nn_k * 2 * h
+    let yo = a + (if p.turno == 0 { 0 } else { h })
+    let otro = a + (if p.turno == 0 { h } else { 0 })
+    # (punto_crelu: SIMD de scar-nous; suma de clamp(acc, 0, QA) * w2)
+    let s = r.b2 + p.acc[yo..yo + h].punto_crelu2(r.w2[0..h], p.acc[otro..otro + h], r.w2[h..2 * h], 255)
+    return to_i32(to_i64(s) * to_i64(ESCALA()) / to_i64(QA() * r.qb))
+}

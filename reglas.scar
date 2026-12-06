@@ -1,0 +1,1349 @@
+# Reglas: tablero 0x88 (casilla = fila * 16 + columna; fuera si c & 0x88),
+# piezas tipo | color * 8, jugadas legales, hacer y deshacer, FEN, SAN, fin de
+# partida y clave Zobrist incremental.
+use "texto"
+
+fn PEON() -> i32 { return 1 }
+fn CABALLO() -> i32 { return 2 }
+fn ALFIL() -> i32 { return 3 }
+fn TORRE() -> i32 { return 4 }
+fn DAMA() -> i32 { return 5 }
+fn REY() -> i32 { return 6 }
+
+fn BLANCAS() -> i32 { return 0 }
+fn NEGRAS() -> i32 { return 1 }
+
+# banderas de una jugada
+fn NORMAL() -> i32 { return 0 }
+fn AL_PASO() -> i32 { return 1 }
+fn ENROQUE() -> i32 { return 2 }
+fn DOBLE() -> i32 { return 3 }
+
+# cómo terminó (o no) una partida
+fn EN_JUEGO() -> i32 { return 0 }
+fn MATE() -> i32 { return 1 }
+fn AHOGADO() -> i32 { return 2 }
+fn CINCUENTA() -> i32 { return 3 }
+fn MATERIAL() -> i32 { return 4 }
+fn REPETICION() -> i32 { return 5 }
+
+fn INICIAL() -> str { return "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1" }
+
+fn tipo(p: i32) -> i32 { return p & 7 }
+fn color(p: i32) -> i32 { return p >> 3 }
+fn pieza(t: i32, c: i32) -> i32 { return t | (c << 3) }
+fn fuera(c: i32) -> bool { return (c & 0x88) != 0 }
+fn fila(c: i32) -> i32 { return c >> 4 }
+fn columna(c: i32) -> i32 { return c & 7 }
+fn casilla(f: i32, col: i32) -> i32 { return f * 16 + col }
+# de 0..63 (a1 = 0, h8 = 63) a 0x88 y de vuelta
+fn de64(i: i32) -> i32 { return (i >> 3) * 16 + (i & 7) }
+fn a64(c: i32) -> i32 { return (c >> 4) * 8 + (c & 7) }
+
+# ---- jugadas ---------------------------------------------------------------------
+
+# una jugada en un i32: desde (7 bits), hasta (7), coronación (3: tipo o 0),
+# bandera (2)
+fn jugada(desde: i32, hasta: i32, corona: i32, bandera: i32) -> i32 {
+    return desde | (hasta << 7) | (corona << 14) | (bandera << 17)
+}
+fn desde(m: i32) -> i32 { return m & 127 }
+fn hasta(m: i32) -> i32 { return (m >> 7) & 127 }
+fn corona(m: i32) -> i32 { return (m >> 14) & 7 }
+fn bandera(m: i32) -> i32 { return (m >> 17) & 3 }
+
+# ---- la posición ----------------------------------------------------------------
+
+struct Posicion {
+    t: Vec<i32>
+    turno: i32
+    # 1 = O-O blancas, 2 = O-O-O blancas, 4 = O-O negras, 8 = O-O-O negras
+    enroques: i32
+    # la casilla donde se puede capturar al paso, o -1
+    al_paso: i32
+    # jugadas desde la última captura o movida de peón (regla de 50)
+    medio: i32
+    numero: i32
+    reyes: Vec<i32>
+    clave: u64
+    # para deshacer: lo que había antes de cada jugada hecha
+    hechas: Vec<i32>
+    antes: Vec<i32>
+    claves: Vec<u64>
+    # bitboards (casillas de 0 a 63, a1 = bit 0): bb[pieza] con las casillas de
+    # esa pieza, bb[0] las blancas y bb[8] las negras. Se mantienen junto a t.
+    bb: Vec<u64>
+    # tablas de ataques (ver _tablas_bits): caballo, rey, peón, rayos
+    tab: Vec<u64>
+    # para las tablas mágicas: mi[k] dónde empieza la tabla de k, mi[128 + k]
+    # cuánto correr (k = s para torres, 64 + s para alfiles)
+    mi: Vec<i32>
+    # evaluación incremental (evaluar.preparar): pst por pieza y casilla, mg y eg
+    # acumulados; pst_ver 0: sin armar
+    pst: Vec<i32>
+    pst_ver: i32
+    mg: i32
+    eg: i32
+    # NNUE (nnue.preparar): copia de la primera capa y un acumulador por bando
+    nn_w1: Vec<i16>
+    acc: Vec<i16>
+    nn_h: i32
+    nn_ver: i32
+    # pila de acumuladores: hacer anota qué cambió, deshacer baja; se calcula
+    # recién al evaluar (nnue.valor)
+    nn_k: i32
+    nn_listo: Vec<i32>
+    nn_camb: Vec<i32>
+    nn_ncamb: Vec<i32>
+    nn_grabar: bool
+    # buckets por rey: cuántos, el de cada bando por lugar, y si hay que rearmar
+    nn_nb: i32
+    nn_cub: Vec<i32>
+    nn_rehacer: Vec<i32>
+}
+
+fn vacia() -> Posicion {
+    let mut t: Vec<i32> = vec_new(128)
+    for i in 0..128 {
+        t.push(0)
+    }
+    let bb: Vec<u64> = vec_new(15)
+    for i in 0..15 { bb.push(0) }
+    return Posicion { t: t, turno: 0, enroques: 0, al_paso: -1, medio: 0, numero: 1, reyes: [-1, -1],
+                      clave: 0, hechas: vec_new(), antes: vec_new(), claves: vec_new(), bb: bb, tab: _tablas_bits(), mi: _magias_i(), pst: vec_new(), pst_ver: 0, mg: 0, eg: 0,
+                      nn_w1: vec_new(), acc: vec_new(), nn_h: 0, nn_ver: 0,
+                      nn_k: 0, nn_listo: vec_new(), nn_camb: vec_new(), nn_ncamb: vec_new(), nn_grabar: true,
+                      nn_nb: 1, nn_cub: vec_new(), nn_rehacer: vec_new() }
+}
+
+# ---- bitboards ----
+# un u64 por pieza: el bit s en 1 si la pieza está en s
+
+fn T_CABALLO() -> i32 { return 0 }
+fn T_REY() -> i32 { return 64 }
+# peón: 128 + color * 64 + s = las casillas que ataca un peón de ese color en s
+fn T_PEON() -> i32 { return 128 }
+# rayos: 256 + dir * 64 + s, dir de 0 a 7 (ver _df/_dc); 0, 1, 4 y 6 suben
+fn T_RAYO() -> i32 { return 256 }
+# todas las diagonales / rectas que salen de s
+fn T_DIAG() -> i32 { return 768 }
+fn T_RECTA() -> i32 { return 832 }
+# las claves Zobrist ya calculadas (_mezclar(i) en T_ZOB() + i, i de 0 a 792)
+fn T_ZOB() -> i32 { return 896 }
+# magic bitboards: máscaras y números mágicos de torre y alfil; desde T_ATQ(),
+# los ataques por casilla y ocupación
+fn T_MAG() -> i32 { return 1689 }
+fn T_ATQ() -> i32 { return 1945 }
+fn ATAQUES_MAGICOS() -> i32 { return 107648 }
+
+# los números mágicos: torres de a1 a h8 y después alfiles (buscados al azar
+# hasta que ninguna combinación choque con otra de ataque distinto)
+fn _magicos() -> Vec<u64> {
+    return [
+        0x0880004000A01282, 0x7440100040002000, 0x0A80082002100080, 0x2080100006080080,
+        0x4200102008040200, 0x420007060008D004, 0x2880210000801200, 0x02000C0020410882,
+        0x0120800494204001, 0x0018802008804000, 0x8256801000200080, 0x446A000A00401022,
+        0x0002000408201200, 0x08C0800201040080, 0x0264001034019802, 0x4040800071000080,
+        0x0040288000401080, 0x8C00420022008102, 0x0001010020004010, 0x2026020010240840,
+        0x00D8008080040008, 0x0000808002000400, 0x0001040010010802, 0x2040020000408104,
+        0x0060400080108021, 0x01E0004040100029, 0x2002001A00214080, 0xE094220200120840,
+        0x0000080080040081, 0x4803040080020080, 0x0811000100020004, 0x9101010200007084,
+        0x0000804000800020, 0x1010022001400040, 0x3002004026001480, 0x0244420012002009,
+        0x0008080080800400, 0x0042008002800400, 0x0001010204000810, 0x0082008042000104,
+        0x12A0408001010024, 0x4100200050044000, 0x0000120080220041, 0x42020040200A0010,
+        0x0020040008008080, 0x2440040002008080, 0x4811020004010100, 0x08350C0040820011,
+        0x8340288211004200, 0x2020400020009180, 0x0010442004110100, 0x8810220900100100,
+        0x2008040008028080, 0x1002009008450200, 0x0800021118300400, 0x4000010400408200,
+        0x000040108003A105, 0x0880618010C00B01, 0x0004804208201202, 0x0002210050001865,
+        0x0883000800023025, 0x00A2006430084102, 0x0003108810013204, 0x008000204884010A,
+        0x1010200820484241, 0x00080204105A0040, 0x0004810E02008000, 0xC408204150400004,
+        0x8010882016008009, 0x4028411010200000, 0x0804008410094510, 0x0A01002201200810,
+        0x0201042102440904, 0x40000802F4040020, 0x2200040410820020, 0x001864040195100C,
+        0x4800011140000400, 0x02C0089004202000, 0x10040080F0082002, 0x0000444108080210,
+        0x4021021021210108, 0x4002200450020200, 0x6401080800440085, 0x0808100082004005,
+        0x010200A422010800, 0x1238110100421000, 0x0001094404020204, 0x000484130C880100,
+        0x0204400004100400, 0x0010305044140880, 0x8002020014440400, 0x14A8080100202020,
+        0xE010101001004010, 0x0102108014100080, 0x4C0080808104100C, 0x2C0042004884A410,
+        0x0001044081200844, 0x0004100280640408, 0x0002005000884080, 0xA008020280380080,
+        0x04084200204E0080, 0x3044080820021002, 0x20108C1482010084, 0x5929120220020101,
+        0x0804440440000520, 0x1092011120080845, 0x6002060202004100, 0x2204002018000100,
+        0x2000080104000440, 0xAA42500101080200, 0x486061052120C600, 0x1044008099000600,
+        0x00420A1005043402, 0x0007A41202110019, 0x270222008404080C, 0x1200002610440020,
+        0x8020000850240020, 0x0040424801010401, 0x2309284104040008, 0x0184098802118010,
+        0x6001040284046204, 0x0100042088080810, 0x0000014614420800, 0x0210100049040904,
+        0x0027000450020210, 0x1000100405080204, 0x003040080809184C, 0x1250102080940040,
+    ]
+}
+
+# la máscara de la casilla s (k < 64: torre, si no alfil): los rayos sin la orilla
+fn _mascara(k: i32) -> u64 {
+    let s = k & 63
+    let d0 = if k < 64 { 4 } else { 0 }
+    let mut m: u64 = 0
+    for d in d0..d0 + 4 {
+        let mut ff = (s >> 3) + _df(d)
+        let mut cc = (s & 7) + _dc(d)
+        while _en(ff + _df(d), cc + _dc(d)) {
+            m = m | bit(ff * 8 + cc)
+            ff = ff + _df(d)
+            cc = cc + _dc(d)
+        }
+    }
+    return m
+}
+
+# el ataque recorriendo los rayos (para llenar las tablas)
+fn _ataque_lento(k: i32, ocupadas: u64) -> u64 {
+    let s = k & 63
+    let d0 = if k < 64 { 4 } else { 0 }
+    let mut a: u64 = 0
+    for d in d0..d0 + 4 {
+        let mut ff = (s >> 3) + _df(d)
+        let mut cc = (s & 7) + _dc(d)
+        let mut sigue = true
+        while sigue and _en(ff, cc) {
+            a = a | bit(ff * 8 + cc)
+            if (ocupadas & bit(ff * 8 + cc)) != 0 { sigue = false }
+            ff = ff + _df(d)
+            cc = cc + _dc(d)
+        }
+    }
+    return a
+}
+
+fn _magias_i() -> Vec<i32> {
+    let mi: Vec<i32> = vec_new(256)
+    for i in 0..256 { mi.push(0) }
+    let mut o = 0
+    for k in 0..128 {
+        let n = bits_unos(_mascara(k))
+        mi[k] = o
+        mi[128 + k] = 64 - n
+        o = o + (1 << n)
+    }
+    return mi
+}
+
+fn _llenar_magias(t: Vec<u64>) {
+    let mg = _magicos()
+    let mi = _magias_i()
+    for k in 0..128 {
+        let m = _mascara(k)
+        t[T_MAG() + k] = m
+        t[T_MAG() + 128 + k] = mg[k]
+        # todas las combinaciones de la máscara (el truco de Carry-Rippler)
+        let mut sub: u64 = 0
+        let mut sigue = true
+        while sigue {
+            let i = to_i32(mult_ciclica(sub, mg[k]) >> to_u64(mi[128 + k]))
+            t[T_ATQ() + mi[k] + i] = _ataque_lento(k, sub)
+            sub = resta_ciclica(sub, m) & m
+            if sub == 0 { sigue = false }
+        }
+    }
+}
+
+# ataque de torre (k = s) o alfil (k = 64 + s) con esas casillas ocupadas
+fn magico(p: Posicion, k: i32, ocupadas: u64) -> u64 {
+    let i = to_i32(mult_ciclica(ocupadas & p.tab[T_MAG() + k], p.tab[T_MAG() + 128 + k]) >> to_u64(p.mi[128 + k]))
+    return p.tab[T_ATQ() + p.mi[k] + i]
+}
+
+fn bit(s: i32) -> u64 { return to_u64(1) << to_u64(s) }
+
+fn _df(d: i32) -> i32 {
+    if d == 0 or d == 1 or d == 4 { return 1 }
+    if d == 2 or d == 3 or d == 5 { return -1 }
+    return 0
+}
+fn _dc(d: i32) -> i32 {
+    if d == 0 or d == 3 or d == 6 { return 1 }
+    if d == 1 or d == 2 or d == 7 { return -1 }
+    return 0
+}
+fn _sube(d: i32) -> bool { return d == 0 or d == 1 or d == 4 or d == 6 }
+
+fn _en(f: i32, c: i32) -> bool { return f >= 0 and f < 8 and c >= 0 and c < 8 }
+
+fn _tablas_bits() -> Vec<u64> {
+    let t: Vec<u64> = vec_new(1945 + 107648)
+    for i in 0..896 { t.push(0) }
+    for i in 0..793 { t.push(_mezclar(i)) }
+    for i in 0..256 + 107648 { t.push(0) }
+    _llenar_magias(t)
+    for s in 0..64 {
+        let f = s >> 3
+        let c = s & 7
+        for k in 0..8 {
+            let a = de64(s) + _caballo(k)
+            if not fuera(a) { t[T_CABALLO() + s] = t[T_CABALLO() + s] | bit(a64(a)) }
+            let r = de64(s) + _dir(k)
+            if not fuera(r) { t[T_REY() + s] = t[T_REY() + s] | bit(a64(r)) }
+        }
+        for col in 0..2 {
+            let ff = if col == 0 { f + 1 } else { f - 1 }
+            if _en(ff, c - 1) { t[T_PEON() + col * 64 + s] = t[T_PEON() + col * 64 + s] | bit(ff * 8 + c - 1) }
+            if _en(ff, c + 1) { t[T_PEON() + col * 64 + s] = t[T_PEON() + col * 64 + s] | bit(ff * 8 + c + 1) }
+        }
+        for d in 0..8 {
+            let mut ff = f + _df(d)
+            let mut cc = c + _dc(d)
+            while _en(ff, cc) {
+                t[T_RAYO() + d * 64 + s] = t[T_RAYO() + d * 64 + s] | bit(ff * 8 + cc)
+                ff = ff + _df(d)
+                cc = cc + _dc(d)
+            }
+            if d < 4 {
+                t[T_DIAG() + s] = t[T_DIAG() + s] | t[T_RAYO() + d * 64 + s]
+            } else {
+                t[T_RECTA() + s] = t[T_RECTA() + s] | t[T_RAYO() + d * 64 + s]
+            }
+        }
+    }
+    return t
+}
+
+# las casillas a las que llega el rayo d desde s, hasta la primera ocupada (incluida)
+fn _rayo(p: Posicion, d: i32, s: i32, ocupadas: u64) -> u64 {
+    let r = p.tab[T_RAYO() + d * 64 + s]
+    let bl = r & ocupadas
+    if bl == 0 { return r }
+    let f = if _sube(d) { bit_bajo(bl) } else { bit_alto(bl) }
+    return r ^ p.tab[T_RAYO() + d * 64 + f]
+}
+
+# a dónde llega una pieza de tipo t en s (sin mirar de qué color es lo que toca)
+fn ataques(p: Posicion, s: i32, t: i32, col: i32) -> u64 {
+    if t == CABALLO() { return p.tab[T_CABALLO() + s] }
+    if t == REY() { return p.tab[T_REY() + s] }
+    if t == PEON() { return p.tab[T_PEON() + col * 64 + s] }
+    let oc = p.bb[0] | p.bb[8]
+    if t == TORRE() { return magico(p, s, oc) }
+    if t == ALFIL() { return magico(p, 64 + s, oc) }
+    return magico(p, s, oc) | magico(p, 64 + s, oc)
+}
+
+# los bitboards armados desde t (después de escribir t a mano)
+fn rehacer_bits(p: Posicion) {
+    p.pst_ver = 0
+    p.nn_ver = 0
+    p.nn_k = 0
+    for i in 0..15 { p.bb[i] = 0 }
+    for i in 0..64 {
+        let pz = p.t[de64(i)]
+        if pz != 0 {
+            p.bb[pz] = p.bb[pz] | bit(i)
+            p.bb[color(pz) * 8] = p.bb[color(pz) * 8] | bit(i)
+        }
+    }
+}
+
+# suma (signo 1) o resta (-1) a los dos acumuladores de la red la pieza pz en
+# la casilla s (0..63)
+fn nn_sumar(p: Posicion, pz: i32, s: i32, signo: i32) {
+    nn_sumar_en(p, p.nn_k, pz, s, signo)
+}
+
+# lo mismo, en el lugar k de la pila
+fn nn_sumar_en(p: Posicion, k: i32, pz: i32, s: i32, signo: i32) {
+    let h = p.nn_h
+    let a = k * 2 * h
+    let col = pz >> 3
+    let t = (pz & 7) - 1
+    let fb = (p.nn_cub[k * 2] * 768 + col * 384 + t * 64 + s) * h
+    let fn_ = (p.nn_cub[k * 2 + 1] * 768 + (1 - col) * 384 + t * 64 + (s ^ 56)) * h
+    # (acumular: SIMD de scar-nous, una columna de pesos de un golpe)
+    if signo > 0 {
+        p.acc[a..a + h].acumular(p.nn_w1[fb..fb + h], 1)
+        p.acc[a + h..a + 2 * h].acumular(p.nn_w1[fn_..fn_ + h], 1)
+    } else {
+        p.acc[a..a + h].acumular(p.nn_w1[fb..fb + h], -1)
+        p.acc[a + h..a + 2 * h].acumular(p.nn_w1[fn_..fn_ + h], -1)
+    }
+}
+
+# que la pila tenga lugar para k (cada lugar: 2h números, 8 cambios)
+fn nn_lugar(p: Posicion, k: i32) {
+    let h = p.nn_h
+    while p.nn_listo.len() <= k {
+        for i in 0..2 * h { p.acc.push(to_i16(0)) }
+        p.nn_listo.push(0)
+        p.nn_ncamb.push(0)
+        for i in 0..8 { p.nn_camb.push(0) }
+        p.nn_cub.push(0)
+        p.nn_cub.push(0)
+        p.nn_rehacer.push(0)
+    }
+}
+
+# el bucket de la red para el rey del bando col en la casilla s (0..63): visto
+# desde su bando, ala de dama o de rey x en las dos primeras filas o adelantado
+fn nn_cubeta(nb: i32, col: i32, s: i32) -> i32 {
+    if nb <= 1 { return 0 }
+    let r = if col == 0 { s } else { s ^ 56 }
+    return (if (r >> 3) >= 2 { 2 } else { 0 }) + (if (r & 7) >= 4 { 1 } else { 0 })
+}
+
+# los buckets del lugar k según dónde están los reyes ahora
+fn nn_cubetas_de(p: Posicion, k: i32) {
+    for col in 0..2 {
+        p.nn_cub[k * 2 + col] = nn_cubeta(p.nn_nb, col, a64(p.reyes[col]))
+    }
+}
+
+# hacer: un lugar más arriba, sin calcular nada todavía
+fn _nn_subir(p: Posicion) {
+    let k = p.nn_k + 1
+    nn_lugar(p, k)
+    p.nn_k = k
+    p.nn_listo[k] = 0
+    p.nn_ncamb[k] = 0
+    p.nn_cub[k * 2] = p.nn_cub[k * 2 - 2]
+    p.nn_cub[k * 2 + 1] = p.nn_cub[k * 2 - 1]
+    p.nn_rehacer[k] = 0
+}
+
+# anota un cambio (pieza pz en s, sumar o restar) en el lugar de arriba
+fn _nn_anotar(p: Posicion, pz: i32, s: i32, signo: i32) {
+    let k = p.nn_k
+    let n = p.nn_ncamb[k]
+    if n < 8 {
+        p.nn_camb[k * 8 + n] = (if signo > 0 { 65536 } else { 0 }) | (pz << 8) | s
+        p.nn_ncamb[k] = n + 1
+        if signo > 0 and (pz & 7) == 6 and p.nn_nb > 1 {
+            let c = nn_cubeta(p.nn_nb, pz >> 3, s)
+            if c != p.nn_cub[k * 2 + (pz >> 3)] {
+                p.nn_cub[k * 2 + (pz >> 3)] = c
+                p.nn_rehacer[k] = 1
+            }
+        }
+        # que la memoria vaya trayendo esas filas de pesos
+        let h = p.nn_h
+        let col = pz >> 3
+        let t = (pz & 7) - 1
+        let fb = (col * 384 + t * 64 + s) * h
+        let fn_ = ((1 - col) * 384 + t * 64 + (s ^ 56)) * h
+        if NN_PRECARGAR() {
+            p.nn_w1[fb..fb + h].precargar()
+            p.nn_w1[fn_..fn_ + h].precargar()
+        }
+    } else {
+        # (no pasa: una jugada cambia a lo más 4 piezas) por las dudas, de cero
+        p.nn_ver = 0
+    }
+}
+
+# interruptores de optimizaciones (la precarga va apagada: resultó más lenta)
+fn NN_PRECARGAR() -> bool { return false }
+fn NN_UNA_PASADA() -> bool { return true }
+
+# la fila de pesos de un cambio, desde cada bando (blancas: 0, negras: 1)
+fn _nn_fila(p: Posicion, x: i32, bando: i32, i: i32) -> i32 {
+    let pz = (x >> 8) & 255
+    let s = x & 255
+    let col = pz >> 3
+    let t = (pz & 7) - 1
+    let c = p.nn_cub[i * 2 + bando] * 768
+    if bando == 0 {
+        return (c + col * 384 + t * 64 + s) * p.nn_h
+    }
+    return (c + (1 - col) * 384 + t * 64 + (s ^ 56)) * p.nn_h
+}
+
+fn _nn_signo(x: i32) -> i32 {
+    return if (x & 65536) != 0 { 1 } else { -1 }
+}
+
+# el lugar i desde el i - 1 con sus n cambios (1 a 4), en una sola pasada por
+# bando (acumular_desde de scar-nous: copia + hasta 3 filas); el 4º, aparte
+fn _nn_aplicar(p: Posicion, i: i32, n: i32) {
+    let h = p.nn_h
+    let d = i * 2 * h
+    let o = (i - 1) * 2 * h
+    let x0 = p.nn_camb[i * 8]
+    let x1 = if n > 1 { p.nn_camb[i * 8 + 1] } else { x0 }
+    let x2 = if n > 2 { p.nn_camb[i * 8 + 2] } else { x0 }
+    let s1 = if n > 1 { _nn_signo(x1) } else { 0 }
+    let s2 = if n > 2 { _nn_signo(x2) } else { 0 }
+    for bando in 0..2 {
+        let a = d + bando * h
+        let b = o + bando * h
+        let f0 = _nn_fila(p, x0, bando, i)
+        let f1 = _nn_fila(p, x1, bando, i)
+        let f2 = _nn_fila(p, x2, bando, i)
+        p.acc[a..a + h].acumular_desde(p.acc[b..b + h], p.nn_w1[f0..f0 + h], to_i16(_nn_signo(x0)), p.nn_w1[f1..f1 + h], to_i16(s1), p.nn_w1[f2..f2 + h], to_i16(s2))
+    }
+    if n == 4 {
+        let x3 = p.nn_camb[i * 8 + 3]
+        nn_sumar_en(p, i, (x3 >> 8) & 255, x3 & 255, _nn_signo(x3))
+    }
+}
+
+# pone al día el lugar de arriba: copia el último al día y le aplica los cambios
+# de cada lugar que falta; false si no hay ninguno al día (hay que rearmar)
+fn nn_al_dia(p: Posicion) -> bool {
+    let k = p.nn_k
+    if p.nn_listo[k] != 0 {
+        return true
+    }
+    let mut j = k - 1
+    while j >= 0 and p.nn_listo[j] == 0 {
+        j = j - 1
+    }
+    if j < 0 {
+        return false
+    }
+    # un rey cambió de bucket en el camino: no se puede ir sumando, de cero
+    for i in j + 1..k + 1 {
+        if p.nn_rehacer[i] != 0 { return false }
+    }
+    let h2 = 2 * p.nn_h
+    let mut i = j + 1
+    while i <= k {
+        let d = i * h2
+        let o = (i - 1) * h2
+        let n = p.nn_ncamb[i]
+        if NN_UNA_PASADA() and n >= 1 and n <= 4 {
+            _nn_aplicar(p, i, n)
+        } else {
+            p.acc[d..d + h2].copiar(p.acc[o..o + h2])
+            for c in 0..n {
+                let x = p.nn_camb[i * 8 + c]
+                nn_sumar_en(p, i, (x >> 8) & 255, x & 255, if (x & 65536) != 0 { 1 } else { -1 })
+            }
+        }
+        p.nn_listo[i] = 1
+        i = i + 1
+    }
+    return true
+}
+
+# cambia lo que hay en la casilla c (0x88) por pz, con los bitboards (sin la clave)
+fn _fijar(p: Posicion, c: i32, pz: i32) {
+    let s = a64(c)
+    let b = bit(s)
+    let viejo = p.t[c]
+    if p.pst_ver != 0 {
+        if viejo != 0 {
+            p.mg = p.mg - p.pst[(viejo * 64 + s) * 2]
+            p.eg = p.eg - p.pst[(viejo * 64 + s) * 2 + 1]
+        }
+        if pz != 0 {
+            p.mg = p.mg + p.pst[(pz * 64 + s) * 2]
+            p.eg = p.eg + p.pst[(pz * 64 + s) * 2 + 1]
+        }
+    }
+    if p.nn_ver != 0 and p.nn_grabar {
+        if viejo != 0 { _nn_anotar(p, viejo, s, -1) }
+        if pz != 0 { _nn_anotar(p, pz, s, 1) }
+    }
+    if viejo != 0 {
+        p.bb[viejo] = p.bb[viejo] ^ b
+        p.bb[color(viejo) * 8] = p.bb[color(viejo) * 8] ^ b
+    }
+    if pz != 0 {
+        p.bb[pz] = p.bb[pz] | b
+        p.bb[color(pz) * 8] = p.bb[color(pz) * 8] | b
+    }
+    p.t[c] = pz
+}
+
+# ---- claves Zobrist ----
+# un número fijo por (pieza, casilla), turno, enroques y al paso, calculado con
+# splitmix64 desde el índice (sin tabla que copiar en cada región)
+
+fn _mezclar(i: i32) -> u64 {
+    let mut z: u64 = suma_ciclica(to_u64(i + 1) * 0x9E3779B9, 0x7F4A7C15F39CC060)
+    z = mult_ciclica(z ^ (z >> 30), 0xBF58476D1CE4E5B9)
+    z = mult_ciclica(z ^ (z >> 27), 0x94D049BB133111EB)
+    return z ^ (z >> 31)
+}
+
+fn z_pieza(p: i32, c: i32) -> u64 {
+    return _mezclar((color(p) * 6 + tipo(p) - 1) * 64 + a64(c))
+}
+# lo mismo que z_enroques / z_al_paso, de la tabla
+fn _ze(p: Posicion) -> u64 { return p.tab[T_ZOB() + 769 + p.enroques] }
+fn _zp(p: Posicion) -> u64 {
+    if p.al_paso < 0 { return 0 }
+    return p.tab[T_ZOB() + 785 + (p.al_paso & 7)]
+}
+fn z_turno() -> u64 { return _mezclar(768) }
+fn z_enroques(e: i32) -> u64 { return _mezclar(769 + e) }
+fn z_al_paso(c: i32) -> u64 {
+    if c < 0 {
+        return 0
+    }
+    return _mezclar(785 + columna(c))
+}
+
+# la clave calculada desde cero (hacer/deshacer la mantienen al día)
+fn clave_desde_cero(p: Posicion) -> u64 {
+    let mut z: u64 = 0
+    for i in 0..64 {
+        let c = de64(i)
+        if p.t[c] != 0 {
+            z = z ^ z_pieza(p.t[c], c)
+        }
+    }
+    if p.turno == 1 {
+        z = z ^ z_turno()
+    }
+    z = z ^ z_enroques(p.enroques)
+    z = z ^ z_al_paso(p.al_paso)
+    return z
+}
+
+# ---- FEN ---------------------------------------------------------------------------
+
+fn _letra_a_pieza(s: str) -> i32 {
+    let l = "PNBRQKpnbrqk"
+    for i in 0..12 {
+        if l[i] == s {
+            return pieza(i % 6 + 1, i / 6)
+        }
+    }
+    return 0
+}
+
+fn letra(p: i32) -> str {
+    if p == 0 {
+        return "."
+    }
+    let l = "PNBRQKpnbrqk"
+    return l[color(p) * 6 + tipo(p) - 1]
+}
+
+# el texto número i de una lista ("" si no existe), propio
+fn en(v: Vec<str>, i: i32) -> str {
+    match v.get(i) {
+        Some(x) => { return "" + x }
+        None => { return "" }
+    }
+}
+
+fn texto_casilla(c: i32) -> str {
+    return chr(97 + columna(c)) + a_texto(fila(c) + 1)
+}
+
+# "e4" -> casilla, o -1
+fn casilla_de(s: str) -> i32 {
+    if len(s) != 2 {
+        return -1
+    }
+    let col = ord(s[0]) - 97
+    let f = ord(s[1]) - 49
+    if col < 0 or col > 7 or f < 0 or f > 7 {
+        return -1
+    }
+    return casilla(f, col)
+}
+
+fn _entero(s: str, si_no: i32) -> i32 {
+    match int(s) {
+        Ok(n) => { return n }
+        Err(e) => { return si_no }
+    }
+}
+
+# lee una posición en FEN
+fn desde_fen(fen: str) -> Result<Posicion> {
+    let p = vacia()
+    _llenar_fen(p, fen)?
+    return Ok(p)
+}
+
+# Pone en p (una posición que ya existe, con sus tablas) la del FEN, sin armar
+# las tablas de nuevo. false si el FEN está mal (y p queda a medias).
+fn fen_en(p: Posicion, fen: str) -> bool {
+    for i in 0..128 { p.t[i] = 0 }
+    p.reyes[0] = -1
+    p.reyes[1] = -1
+    p.turno = 0
+    p.enroques = 0
+    p.al_paso = -1
+    p.medio = 0
+    p.numero = 1
+    while p.hechas.len() > 0 { p.hechas.pop() }
+    while p.antes.len() > 0 { p.antes.pop() }
+    while p.claves.len() > 0 { p.claves.pop() }
+    match _llenar_fen(p, fen) {
+        Ok(x) => { return true }
+        Err(e) => { return false }
+    }
+}
+
+fn _llenar_fen(p: Posicion, fen: str) -> Result<i32> {
+    let partes = texto.dividir_espacios(fen)
+    if partes.len() < 4 {
+        return Err("FEN incompleto: " + fen)
+    }
+    let filas = texto.dividir(en(partes, 0), "/")
+    if filas.len() != 8 {
+        return Err("FEN: el tablero debe tener 8 filas")
+    }
+    for k in 0..8 {
+        let f = 7 - k
+        let s = en(filas, k)
+        let mut col = 0
+        for i in 0..len(s) {
+            let ch = s[i]
+            if texto.es_digito(ch) {
+                col = col + ord(ch) - 48
+            } else {
+                let pz = _letra_a_pieza(ch)
+                if pz == 0 or col > 7 {
+                    return Err("FEN: pieza desconocida o fila larga: " + s)
+                }
+                p.t[casilla(f, col)] = pz
+                if tipo(pz) == REY() {
+                    p.reyes[color(pz)] = casilla(f, col)
+                }
+                col = col + 1
+            }
+        }
+        if col != 8 {
+            return Err("FEN: la fila " + s + " no tiene 8 casillas")
+        }
+    }
+    if p.reyes[0] < 0 or p.reyes[1] < 0 {
+        return Err("FEN: falta un rey")
+    }
+    p.turno = if en(partes, 1) == "b" { 1 } else { 0 }
+    let e = en(partes, 2)
+    for i in 0..len(e) {
+        if e[i] == "K" { p.enroques = p.enroques | 1 }
+        if e[i] == "Q" { p.enroques = p.enroques | 2 }
+        if e[i] == "k" { p.enroques = p.enroques | 4 }
+        if e[i] == "q" { p.enroques = p.enroques | 8 }
+    }
+    p.al_paso = casilla_de(en(partes, 3))
+    if partes.len() >= 6 {
+        p.medio = _entero(en(partes, 4), 0)
+        p.numero = _entero(en(partes, 5), 1)
+    }
+    p.clave = clave_desde_cero(p)
+    rehacer_bits(p)
+    return Ok(0)
+}
+
+# como desde_fen, pero un FEN mal escrito es un panic (para FEN del programa)
+fn fen(f: str) -> Posicion {
+    match desde_fen(f) {
+        Ok(p) => { return p }
+        Err(m) => { panic(m) }
+    }
+}
+
+fn inicial() -> Posicion {
+    return fen(INICIAL())
+}
+
+fn a_fen(p: Posicion) -> str {
+    let mut s = ""
+    let mut f = 7
+    while f >= 0 {
+        let mut vacias = 0
+        for col in 0..8 {
+            let pz = p.t[casilla(f, col)]
+            if pz == 0 {
+                vacias = vacias + 1
+            } else {
+                if vacias > 0 {
+                    s = s + a_texto(vacias)
+                    vacias = 0
+                }
+                s = s + letra(pz)
+            }
+        }
+        if vacias > 0 {
+            s = s + a_texto(vacias)
+        }
+        if f > 0 {
+            s = s + "/"
+        }
+        f = f - 1
+    }
+    s = s + (if p.turno == 0 { " w " } else { " b " })
+    let mut e = ""
+    if p.enroques & 1 != 0 { e = e + "K" }
+    if p.enroques & 2 != 0 { e = e + "Q" }
+    if p.enroques & 4 != 0 { e = e + "k" }
+    if p.enroques & 8 != 0 { e = e + "q" }
+    if len(e) == 0 { e = "-" }
+    s = s + e + " "
+    if p.al_paso >= 0 {
+        s = s + texto_casilla(p.al_paso)
+    } else {
+        s = s + "-"
+    }
+    return s + " " + a_texto(p.medio) + " " + a_texto(p.numero)
+}
+
+# copia independiente: sin historial para deshacer, con las claves previas
+# (triple repetición)
+fn copiar(p: Posicion) -> Posicion {
+    let q = vacia()
+    for i in 0..128 {
+        q.t[i] = p.t[i]
+    }
+    q.turno = p.turno
+    q.enroques = p.enroques
+    q.al_paso = p.al_paso
+    q.medio = p.medio
+    q.numero = p.numero
+    q.reyes[0] = p.reyes[0]
+    q.reyes[1] = p.reyes[1]
+    q.clave = p.clave
+    for i in 0..15 { q.bb[i] = p.bb[i] }
+    for i in 0..p.claves.len() {
+        q.claves.push(p.claves[i])
+    }
+    return q
+}
+
+# ---- ataques ----------------------------------------------------------------------
+
+fn _caballo(i: i32) -> i32 {
+    if i == 0 { return 33 }
+    if i == 1 { return 31 }
+    if i == 2 { return 18 }
+    if i == 3 { return 14 }
+    if i == 4 { return -33 }
+    if i == 5 { return -31 }
+    if i == 6 { return -18 }
+    return -14
+}
+
+# 0..3 diagonales, 4..7 rectas
+fn _dir(i: i32) -> i32 {
+    if i == 0 { return 17 }
+    if i == 1 { return 15 }
+    if i == 2 { return -17 }
+    if i == 3 { return -15 }
+    if i == 4 { return 16 }
+    if i == 5 { return -16 }
+    if i == 6 { return 1 }
+    return -1
+}
+
+# ¿la casilla c está atacada por el bando `por`?
+fn atacada(p: Posicion, c: i32, por: i32) -> bool {
+    let s = a64(c)
+    let o = por * 8
+    if (p.tab[T_PEON() + (1 - por) * 64 + s] & p.bb[o + PEON()]) != 0 { return true }
+    if (p.tab[T_CABALLO() + s] & p.bb[o + CABALLO()]) != 0 { return true }
+    if (p.tab[T_REY() + s] & p.bb[o + REY()]) != 0 { return true }
+    let oc = p.bb[0] | p.bb[8]
+    let ad = p.bb[o + ALFIL()] | p.bb[o + DAMA()]
+    if (ad & p.tab[T_DIAG() + s]) != 0 {
+        if (magico(p, 64 + s, oc) & ad) != 0 { return true }
+    }
+    let td = p.bb[o + TORRE()] | p.bb[o + DAMA()]
+    if (td & p.tab[T_RECTA() + s]) != 0 {
+        if (magico(p, s, oc) & td) != 0 { return true }
+    }
+    return false
+}
+
+fn en_jaque(p: Posicion) -> bool {
+    return atacada(p, p.reyes[p.turno], 1 - p.turno)
+}
+
+# ---- generar jugadas ------------------------------------------------------------
+
+fn _peon(p: Posicion, lista: Vec<i32>, c: i32, solo_capturas: bool) {
+    let yo = p.turno
+    let avance = if yo == 0 { 16 } else { -16 }
+    let f = fila(c)
+    let fila_corona = if yo == 0 { 6 } else { 1 }
+    let fila_inicio = if yo == 0 { 1 } else { 6 }
+    let a = c + avance
+    # avanzar (las coronaciones cuentan como "capturas" para la quiescencia)
+    if not fuera(a) and p.t[a] == 0 {
+        if f == fila_corona {
+            lista.push(jugada(c, a, DAMA(), NORMAL()))
+            if not solo_capturas {
+                lista.push(jugada(c, a, TORRE(), NORMAL()))
+                lista.push(jugada(c, a, ALFIL(), NORMAL()))
+                lista.push(jugada(c, a, CABALLO(), NORMAL()))
+            }
+        } else if not solo_capturas {
+            lista.push(jugada(c, a, 0, NORMAL()))
+            let a2 = a + avance
+            if f == fila_inicio and p.t[a2] == 0 {
+                lista.push(jugada(c, a2, 0, DOBLE()))
+            }
+        }
+    }
+    # capturar
+    for k in 0..2 {
+        let x = if k == 0 { a + 1 } else { a - 1 }
+        if not fuera(x) {
+            let v = p.t[x]
+            if v != 0 and color(v) != yo {
+                if f == fila_corona {
+                    lista.push(jugada(c, x, DAMA(), NORMAL()))
+                    lista.push(jugada(c, x, TORRE(), NORMAL()))
+                    lista.push(jugada(c, x, ALFIL(), NORMAL()))
+                    lista.push(jugada(c, x, CABALLO(), NORMAL()))
+                } else {
+                    lista.push(jugada(c, x, 0, NORMAL()))
+                }
+            } else if x == p.al_paso {
+                lista.push(jugada(c, x, 0, AL_PASO()))
+            }
+        }
+    }
+}
+
+# jugadas pseudo-legales (pueden dejar el rey en jaque); con solo_capturas,
+# solo capturas y coronaciones
+fn generar(p: Posicion, lista: Vec<i32>, solo_capturas: bool) {
+    let yo = p.turno
+    let o = yo * 8
+    let propias = p.bb[o]
+    let ajenas = p.bb[8 - o]
+    let destino = if solo_capturas { ajenas } else { propias ^ 0xFFFFFFFFFFFFFFFF }
+    let mut x = p.bb[o + PEON()]
+    while x != 0 {
+        let s = bit_bajo(x)
+        x = x & (x - 1)
+        _peon(p, lista, de64(s), solo_capturas)
+    }
+    for t in 2..7 {
+        let mut y = p.bb[o + t]
+        while y != 0 {
+            let s = bit_bajo(y)
+            y = y & (y - 1)
+            let c = de64(s)
+            let mut a = ataques(p, s, t, yo) & destino
+            while a != 0 {
+                let h = bit_bajo(a)
+                a = a & (a - 1)
+                lista.push(jugada(c, de64(h), 0, NORMAL()))
+            }
+        }
+    }
+    if not solo_capturas {
+        _enroques(p, lista)
+    }
+}
+
+fn _enroques(p: Posicion, lista: Vec<i32>) {
+    let yo = p.turno
+    let ene = 1 - yo
+    let base = if yo == 0 { 0 } else { 112 }
+    let corto = if yo == 0 { 1 } else { 4 }
+    let largo = if yo == 0 { 2 } else { 8 }
+    if p.enroques & (corto | largo) == 0 {
+        return
+    }
+    let e = base + 4
+    if p.t[e] != pieza(REY(), yo) or atacada(p, e, ene) {
+        return
+    }
+    if p.enroques & corto != 0 and p.t[base + 7] == pieza(TORRE(), yo) and p.t[base + 5] == 0 and p.t[base + 6] == 0 {
+        if not atacada(p, base + 5, ene) and not atacada(p, base + 6, ene) {
+            lista.push(jugada(e, base + 6, 0, ENROQUE()))
+        }
+    }
+    if p.enroques & largo != 0 and p.t[base] == pieza(TORRE(), yo) and p.t[base + 1] == 0 and p.t[base + 2] == 0 and p.t[base + 3] == 0 {
+        if not atacada(p, base + 3, ene) and not atacada(p, base + 2, ene) {
+            lista.push(jugada(e, base + 2, 0, ENROQUE()))
+        }
+    }
+}
+
+# ---- hacer y deshacer ------------------------------------------------------------
+
+# qué derechos de enroque sobreviven a que algo salga de (o llegue a) la casilla c
+fn _derechos(c: i32) -> i32 {
+    if c == 4 { return 15 - 3 }
+    if c == 0 { return 15 - 2 }
+    if c == 7 { return 15 - 1 }
+    if c == 116 { return 15 - 12 }
+    if c == 112 { return 15 - 8 }
+    if c == 119 { return 15 - 4 }
+    return 15
+}
+
+fn _poner(p: Posicion, c: i32, pz: i32) {
+    _fijar(p, c, pz)
+    p.clave = p.clave ^ p.tab[T_ZOB() + ((pz >> 3) * 6 + (pz & 7) - 1) * 64 + a64(c)]
+}
+
+fn _quitar(p: Posicion, c: i32) {
+    let v = p.t[c]
+    p.clave = p.clave ^ p.tab[T_ZOB() + ((v >> 3) * 6 + (v & 7) - 1) * 64 + a64(c)]
+    _fijar(p, c, 0)
+}
+
+# Hace la jugada m (que debe ser pseudo-legal). Devuelve false, y la deja
+# deshecha, si dejaba al propio rey en jaque.
+fn hacer(p: Posicion, m: i32) -> bool {
+    let d = desde(m)
+    let h = hasta(m)
+    let b = bandera(m)
+    let yo = p.turno
+    let pz = p.t[d]
+    let mut capturada = p.t[h]
+    # lo de antes, para deshacer: capturada, enroques, al paso + 1, medio
+    p.antes.push(capturada | (p.enroques << 4) | ((p.al_paso + 1) << 8) | (p.medio << 16))
+    p.hechas.push(m)
+    p.claves.push(p.clave)
+    if p.nn_ver != 0 { _nn_subir(p) }
+
+    p.clave = p.clave ^ _ze(p) ^ _zp(p)
+    if capturada != 0 {
+        _quitar(p, h)
+    }
+    _quitar(p, d)
+    let c = corona(m)
+    if c != 0 {
+        _poner(p, h, pieza(c, yo))
+    } else {
+        _poner(p, h, pz)
+    }
+    if b == AL_PASO() {
+        let x = if yo == 0 { h - 16 } else { h + 16 }
+        capturada = p.t[x]
+        _quitar(p, x)
+    } else if b == ENROQUE() {
+        if columna(h) == 6 {
+            let tz = p.t[h + 1]
+            _quitar(p, h + 1)
+            _poner(p, h - 1, tz)
+        } else {
+            let tz = p.t[h - 2]
+            _quitar(p, h - 2)
+            _poner(p, h + 1, tz)
+        }
+    }
+    if tipo(pz) == REY() {
+        p.reyes[yo] = h
+    }
+    p.enroques = p.enroques & _derechos(d) & _derechos(h)
+    p.al_paso = if b == DOBLE() { (d + h) / 2 } else { -1 }
+    if tipo(pz) == PEON() or capturada != 0 {
+        p.medio = 0
+    } else {
+        p.medio = p.medio + 1
+    }
+    if yo == 1 {
+        p.numero = p.numero + 1
+    }
+    p.clave = p.clave ^ _ze(p) ^ _zp(p) ^ p.tab[T_ZOB() + 768]
+    p.turno = 1 - yo
+    if atacada(p, p.reyes[yo], p.turno) {
+        deshacer(p)
+        return false
+    }
+    return true
+}
+
+fn deshacer(p: Posicion) {
+    if p.nn_ver != 0 {
+        # bajar un lugar: el de abajo ya estaba (o se calcula cuando haga falta)
+        if p.nn_k > 0 { p.nn_k = p.nn_k - 1 } else { p.nn_ver = 0 }
+        p.nn_grabar = false
+    }
+    let m = p.hechas.pop().unwrap_or(0)
+    let antes = p.antes.pop().unwrap_or(0)
+    let yo = 1 - p.turno
+    p.turno = yo
+    let d = desde(m)
+    let h = hasta(m)
+    let b = bandera(m)
+    let mut pz = p.t[h]
+    if corona(m) != 0 {
+        pz = pieza(PEON(), yo)
+    }
+    _fijar(p, d, pz)
+    _fijar(p, h, antes & 15)
+    if b == AL_PASO() {
+        _fijar(p, h, 0)
+        let x = if yo == 0 { h - 16 } else { h + 16 }
+        _fijar(p, x, pieza(PEON(), 1 - yo))
+    } else if b == ENROQUE() {
+        if columna(h) == 6 {
+            _fijar(p, h + 1, p.t[h - 1])
+            _fijar(p, h - 1, 0)
+        } else {
+            _fijar(p, h - 2, p.t[h + 1])
+            _fijar(p, h + 1, 0)
+        }
+    }
+    if tipo(pz) == REY() {
+        p.reyes[yo] = d
+    }
+    p.enroques = (antes >> 4) & 15
+    p.al_paso = ((antes >> 8) & 255) - 1
+    p.medio = antes >> 16
+    if yo == 1 {
+        p.numero = p.numero - 1
+    }
+    p.clave = p.claves.pop().unwrap_or(0)
+    p.nn_grabar = true
+}
+
+# Pasa el turno sin mover (para la búsqueda: "¿y si no hiciera nada?").
+fn pasar(p: Posicion) {
+    p.antes.push((p.enroques << 4) | ((p.al_paso + 1) << 8) | (p.medio << 16))
+    p.hechas.push(-1)
+    p.claves.push(p.clave)
+    p.clave = p.clave ^ _zp(p) ^ p.tab[T_ZOB() + 768]
+    p.al_paso = -1
+    p.turno = 1 - p.turno
+}
+
+fn despasar(p: Posicion) {
+    p.hechas.pop()
+    let antes = p.antes.pop().unwrap_or(0)
+    p.turno = 1 - p.turno
+    p.al_paso = ((antes >> 8) & 255) - 1
+    p.clave = p.claves.pop().unwrap_or(0)
+}
+
+# ---- jugadas legales y fin de partida -------------------------------------------------
+
+fn legales(p: Posicion) -> Vec<i32> {
+    let todas: Vec<i32> = vec_new(64)
+    generar(p, todas, false)
+    let r: Vec<i32> = vec_new(todas.len())
+    for i in 0..todas.len() {
+        let m = todas[i]
+        if hacer(p, m) {
+            deshacer(p)
+            r.push(m)
+        }
+    }
+    return r
+}
+
+fn hay_legal(p: Posicion) -> bool {
+    let todas: Vec<i32> = vec_new(64)
+    generar(p, todas, false)
+    for i in 0..todas.len() {
+        if hacer(p, todas[i]) {
+            deshacer(p)
+            return true
+        }
+    }
+    return false
+}
+
+# cuántas veces apareció la posición actual (con el mismo bando por mover)
+# desde la última jugada irreversible, contando la actual
+fn repeticiones(p: Posicion) -> i32 {
+    let mut n = 1
+    let total = p.claves.len()
+    let mut k = 2
+    while k <= p.medio and k <= total {
+        if p.claves[total - k] == p.clave {
+            n = n + 1
+        }
+        k = k + 2
+    }
+    return n
+}
+
+fn material_insuficiente(p: Posicion) -> bool {
+    let mut menores = 0
+    let mut alfil_color = -1
+    let mut alfiles_mismo_color = true
+    let mut caballos = 0
+    for i in 0..64 {
+        let c = de64(i)
+        let pz = p.t[c]
+        if pz != 0 {
+            let t = tipo(pz)
+            if t == PEON() or t == TORRE() or t == DAMA() {
+                return false
+            }
+            if t == CABALLO() {
+                menores = menores + 1
+                caballos = caballos + 1
+            }
+            if t == ALFIL() {
+                menores = menores + 1
+                let cc = (fila(c) + columna(c)) % 2
+                if alfil_color >= 0 and alfil_color != cc {
+                    alfiles_mismo_color = false
+                }
+                alfil_color = cc
+            }
+        }
+    }
+    if menores <= 1 {
+        return true
+    }
+    # solo alfiles, todos en casillas del mismo color
+    return caballos == 0 and alfiles_mismo_color
+}
+
+fn estado(p: Posicion) -> i32 {
+    if not hay_legal(p) {
+        if en_jaque(p) {
+            return MATE()
+        }
+        return AHOGADO()
+    }
+    if p.medio >= 100 {
+        return CINCUENTA()
+    }
+    if material_insuficiente(p) {
+        return MATERIAL()
+    }
+    if repeticiones(p) >= 3 {
+        return REPETICION()
+    }
+    return EN_JUEGO()
+}
+
+fn texto_estado(e: i32) -> str {
+    if e == MATE() { return "jaque mate" }
+    if e == AHOGADO() { return "tablas por ahogado" }
+    if e == CINCUENTA() { return "tablas por la regla de 50 jugadas" }
+    if e == MATERIAL() { return "tablas por material insuficiente" }
+    if e == REPETICION() { return "tablas por triple repetición" }
+    return "en juego"
+}
+
+# el resultado en PGN: "1-0", "0-1", "1/2-1/2" o "*"
+fn resultado(p: Posicion) -> str {
+    let e = estado(p)
+    if e == EN_JUEGO() {
+        return "*"
+    }
+    if e == MATE() {
+        return if p.turno == 0 { "0-1" } else { "1-0" }
+    }
+    return "1/2-1/2"
+}
+
+# ---- notación ---------------------------------------------------------------------
+
+# "e2e4", "e7e8q" (la de UCI)
+fn texto_uci(m: i32) -> str {
+    let mut s = texto_casilla(desde(m)) + texto_casilla(hasta(m))
+    let c = corona(m)
+    if c != 0 {
+        s = s + "nbrq"[c - 2]
+    }
+    return s
+}
+
+# la jugada legal que corresponde a "e2e4" (o a "e4", "Nf3", "O-O"...), o -1
+fn buscar_jugada(p: Posicion, s: str) -> i32 {
+    let ls = legales(p)
+    for i in 0..ls.len() {
+        let m = ls[i]
+        if texto_uci(m) == s {
+            return m
+        }
+    }
+    for i in 0..ls.len() {
+        let m = ls[i]
+        let san = texto.reemplazar(texto.reemplazar(san(p, m), "+", ""), "#", "")
+        if san == texto.reemplazar(texto.reemplazar(s, "+", ""), "#", "") {
+            return m
+        }
+    }
+    return -1
+}
+
+# notación algebraica estándar: "e4", "Nxf7+", "exd6", "O-O", "e8=Q#"
+fn san(p: Posicion, m: i32) -> str {
+    let d = desde(m)
+    let h = hasta(m)
+    let pz = p.t[d]
+    let t = tipo(pz)
+    let mut s = ""
+    if bandera(m) == ENROQUE() {
+        s = if columna(h) == 6 { "O-O" } else { "O-O-O" }
+    } else {
+        let captura = p.t[h] != 0 or bandera(m) == AL_PASO()
+        if t == PEON() {
+            if captura {
+                s = chr(97 + columna(d)) + "x"
+            }
+            s = s + texto_casilla(h)
+            if corona(m) != 0 {
+                s = s + "=" + "NBRQ"[corona(m) - 2]
+            }
+        } else {
+            s = "NBRQK"[t - 2]
+            # si otra pieza igual puede ir a la misma casilla, se aclara cuál
+            let ls = legales(p)
+            let mut otras = false
+            let mut misma_col = false
+            let mut misma_fila = false
+            for i in 0..ls.len() {
+                let o = ls[i]
+                if hasta(o) == h and desde(o) != d and p.t[desde(o)] == pz {
+                    otras = true
+                    if columna(desde(o)) == columna(d) { misma_col = true }
+                    if fila(desde(o)) == fila(d) { misma_fila = true }
+                }
+            }
+            if otras {
+                if not misma_col {
+                    s = s + chr(97 + columna(d))
+                } else if not misma_fila {
+                    s = s + a_texto(fila(d) + 1)
+                } else {
+                    s = s + texto_casilla(d)
+                }
+            }
+            if captura {
+                s = s + "x"
+            }
+            s = s + texto_casilla(h)
+        }
+    }
+    if hacer(p, m) {
+        if en_jaque(p) {
+            s = s + (if hay_legal(p) { "+" } else { "#" })
+        }
+        deshacer(p)
+    }
+    return s
+}
+
+# el tablero en texto, para mirar en la terminal
+fn dibujo(p: Posicion) -> str {
+    let mut s = ""
+    let mut f = 7
+    while f >= 0 {
+        s = s + a_texto(f + 1) + " "
+        for col in 0..8 {
+            s = s + letra(p.t[casilla(f, col)]) + " "
+        }
+        s = s + "\n"
+        f = f - 1
+    }
+    return s + "  a b c d e f g h"
+}
+
+# ---- perft ----
+# cuenta las posiciones a `prof` jugadas: la prueba estándar del generador
+fn perft(p: Posicion, prof: i32) -> i64 {
+    if prof == 0 {
+        return 1
+    }
+    let lista: Vec<i32> = vec_new(64)
+    generar(p, lista, false)
+    let mut n: i64 = 0
+    for i in 0..lista.len() {
+        if hacer(p, lista[i]) {
+            if prof == 1 {
+                n = n + 1
+            } else {
+                n = n + perft(p, prof - 1)
+            }
+            deshacer(p)
+        }
+    }
+    return n
+}

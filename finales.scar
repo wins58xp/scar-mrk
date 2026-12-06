@@ -1,0 +1,207 @@
+# Finales conocidos: KPK por análisis retrógrado (2 x 64 x 64 x 24 posiciones,
+# con el peón llevado a blancas y a las columnas a-d) y rey solo contra
+# material de mate. Casillas 0..63: a1 = 0, h8 = 63.
+use "reglas"
+
+fn DESCONOCIDA() -> i32 { return 0 }
+fn GANA() -> i32 { return 1 }
+fn TABLAS() -> i32 { return 2 }
+fn INVALIDA() -> i32 { return 3 }
+
+fn _f(s: i32) -> i32 { return s >> 3 }
+fn _c(s: i32) -> i32 { return s & 7 }
+fn dist(a: i32, b: i32) -> i32 { return max(abs(_f(a) - _f(b)), abs(_c(a) - _c(b))) }
+
+fn _kpk_indice(turno: i32, wk: i32, bk: i32, peon: i32) -> i32 {
+    # peon: columnas a-d, filas 2-7
+    let k = (_f(peon) - 1) * 4 + _c(peon)
+    return ((turno * 64 + wk) * 64 + bk) * 24 + k
+}
+
+# ¿el peón blanco en `peon` ataca la casilla s?
+fn _ataca_peon(peon: i32, s: i32) -> bool {
+    if _f(s) != _f(peon) + 1 { return false }
+    return abs(_c(s) - _c(peon)) == 1
+}
+
+fn _vecina(s: i32, d: i32) -> i32 {
+    # d de 0 a 7; -1 si se sale
+    # d: 0-2 arriba, 3-4 al lado, 5-7 abajo (sin armar listas: se llama millones de veces)
+    let df = if d < 3 { 1 } else if d < 5 { 0 } else { -1 }
+    let k = if d < 3 { d } else if d < 5 { (d - 3) * 2 } else { d - 5 }
+    let f = (s >> 3) + df
+    let c = (s & 7) + k - 1
+    if f < 0 or f > 7 or c < 0 or c > 7 { return -1 }
+    return f * 8 + c
+}
+
+fn _valida(turno: i32, wk: i32, bk: i32, peon: i32) -> bool {
+    if wk == bk or wk == peon or bk == peon { return false }
+    if dist(wk, bk) <= 1 { return false }
+    # si mueven las blancas, el rey negro no puede estar en jaque
+    if turno == 0 and _ataca_peon(peon, bk) { return false }
+    return true
+}
+
+# lo que vale la posición mirando un paso adelante (con lo que ya se sabe)
+fn _mirar(t: Vec<i32>, turno: i32, wk: i32, bk: i32, peon: i32) -> i32 {
+    if turno == 0 {
+        # blancas: gana si alguna jugada lleva a una posición ganada
+        let mut todas_tablas = true
+        for d in 0..8 {
+            let n = _vecina(wk, d)
+            if n >= 0 and n != peon and dist(n, bk) > 1 {
+                let r = t[_kpk_indice(1, n, bk, peon)]
+                if r == GANA() { return GANA() }
+                if r != TABLAS() { todas_tablas = false }
+            }
+        }
+        let a = peon + 8
+        if a != wk and a != bk {
+            if _f(a) == 7 {
+                # corona: gana si el rey negro no puede comerse la dama
+                if dist(bk, a) > 1 or dist(wk, a) <= 1 { return GANA() }
+            } else {
+                let r = t[_kpk_indice(1, wk, bk, a)]
+                if r == GANA() { return GANA() }
+                if r != TABLAS() { todas_tablas = false }
+                if _f(peon) == 1 {
+                    let b = peon + 16
+                    if b != wk and b != bk {
+                        let r2 = t[_kpk_indice(1, wk, bk, b)]
+                        if r2 == GANA() { return GANA() }
+                        if r2 != TABLAS() { todas_tablas = false }
+                    }
+                }
+            }
+        }
+        return if todas_tablas { TABLAS() } else { DESCONOCIDA() }
+    }
+    # negras: tablas si alguna jugada lleva a tablas (o se come el peón)
+    let mut jugadas = 0
+    let mut todas_ganan = true
+    for d in 0..8 {
+        let n = _vecina(bk, d)
+        if n >= 0 and dist(n, wk) > 1 and not _ataca_peon(peon, n) {
+            jugadas = jugadas + 1
+            if n == peon { return TABLAS() }
+            let r = t[_kpk_indice(0, wk, n, peon)]
+            if r == TABLAS() { return TABLAS() }
+            if r != GANA() { todas_ganan = false }
+        }
+    }
+    if jugadas == 0 {
+        # sin jugadas: mate (gana) o ahogado (tablas)
+        return if _ataca_peon(peon, bk) { GANA() } else { TABLAS() }
+    }
+    return if todas_ganan { GANA() } else { DESCONOCIDA() }
+}
+
+fn kpk() -> Vec<i32> {
+    let total = 2 * 64 * 64 * 24
+    let t: Vec<i32> = vec_new(total)
+    for i in 0..total { t.push(DESCONOCIDA()) }
+    for turno in 0..2 {
+        for wk in 0..64 {
+            for bk in 0..64 {
+                for k in 0..24 {
+                    let peon = (k / 4 + 1) * 8 + k % 4
+                    if not _valida(turno, wk, bk, peon) {
+                        t[_kpk_indice(turno, wk, bk, peon)] = INVALIDA()
+                    }
+                }
+            }
+        }
+    }
+    let mut cambio = true
+    while cambio {
+        cambio = false
+        for turno in 0..2 {
+            for wk in 0..64 {
+                for bk in 0..64 {
+                    for k in 0..24 {
+                        let peon = (k / 4 + 1) * 8 + k % 4
+                        let i = _kpk_indice(turno, wk, bk, peon)
+                        if t[i] == DESCONOCIDA() {
+                            let r = _mirar(t, turno, wk, bk, peon)
+                            if r != DESCONOCIDA() {
+                                t[i] = r
+                                cambio = true
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    # lo que nunca se decidió son tablas
+    for i in 0..total {
+        if t[i] == DESCONOCIDA() { t[i] = TABLAS() }
+    }
+    return t
+}
+
+# Rey y peón contra rey, desde quien mueve. fuerte = color del peón.
+# Devuelve el valor en centipeones.
+fn kpk_valor(t: Vec<i32>, p: reglas.Posicion, fuerte: i32, peon0: i32) -> i32 {
+    let mut wk = reglas.a64(p.reyes[fuerte])
+    let mut bk = reglas.a64(p.reyes[1 - fuerte])
+    let mut peon = peon0
+    let turno = if p.turno == fuerte { 0 } else { 1 }
+    if fuerte == 1 {
+        # dar vuelta el tablero: el peón negro pasa a ser blanco
+        wk = wk ^ 56
+        bk = bk ^ 56
+        peon = peon ^ 56
+    }
+    if _c(peon) > 3 {
+        wk = wk ^ 7
+        bk = bk ^ 7
+        peon = peon ^ 7
+    }
+    let r = t[_kpk_indice(turno, wk, bk, peon)]
+    if r != GANA() { return 0 }
+    let v = 800 + _f(peon) * 20
+    return if p.turno == fuerte { v } else { -v }
+}
+
+# lo lejos que está una casilla del centro (0 en el centro, 6 en la esquina)
+fn _al_centro(s: i32) -> i32 {
+    let f = _f(s)
+    let c = _c(s)
+    let df = if f < 4 { 3 - f } else { f - 4 }
+    let dc = if c < 4 { 3 - c } else { c - 4 }
+    return df + dc
+}
+
+# Rey solo: empujarlo a la orilla y acercar el rey fuerte. Con alfil y
+# caballo, a la esquina del color del alfil. Desde las blancas.
+fn arrinconar(p: reglas.Posicion, fuerte: i32) -> i32 {
+    let rf = reglas.a64(p.reyes[fuerte])
+    let rd = reglas.a64(p.reyes[1 - fuerte])
+    let mut alfiles = 0
+    let mut caballos = 0
+    let mut otras = 0
+    let mut color_alfil = 0
+    for i in 0..64 {
+        let pz = p.t[reglas.de64(i)]
+        if pz != 0 and reglas.color(pz) == fuerte {
+            let t = reglas.tipo(pz)
+            if t == 3 {
+                alfiles = alfiles + 1
+                color_alfil = (_f(i) + _c(i)) & 1
+            } else if t == 2 {
+                caballos = caballos + 1
+            } else if t != 6 {
+                otras = otras + 1
+            }
+        }
+    }
+    let mut v = 10 * _al_centro(rd) + 6 * (14 - abs(_f(rf) - _f(rd)) - abs(_c(rf) - _c(rd)))
+    if alfiles == 1 and caballos == 1 and otras == 0 {
+        # a1 y h8 son oscuras (color 0); a8 y h1 claras (color 1)
+        let d = if color_alfil == 0 { min(dist(rd, 0), dist(rd, 63)) } else { min(dist(rd, 7), dist(rd, 56)) }
+        v = v + 30 * (7 - d)
+    }
+    return if fuerte == 0 { v } else { -v }
+}

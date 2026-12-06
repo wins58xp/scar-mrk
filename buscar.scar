@@ -1,0 +1,1531 @@
+# Búsqueda: alfa-beta (negamax) con profundización iterativa, quiescencia,
+# tabla de transposición, orden de jugadas (tabla, MVV-LVA, asesinas, historia),
+# jugada nula, LMR y Lazy SMP (Threads) sobre una tabla compartida.
+use "reglas"
+use "evaluar"
+use "syzygy"
+
+fn MATE() -> i32 { return 100000 }
+fn INFINITO() -> i32 { return 1000000 }
+# entradas de la tabla por omisión (unos 5 MB); con fijar() se elige en MB
+fn TABLA() -> i32 { return 262144 }
+# lo que ocupa cada entrada: clave u64 + jugada, valor y profundidad i32
+fn BYTES_ENTRADA() -> i32 { return 16 }
+fn MAX_HILOS() -> i32 { return 64 }
+
+# mejoras de la búsqueda (bits de m.ajustes); AJUSTES(): las prendidas por omisión
+fn ASPIRACION() -> i32 { return 1 }
+fn FUTILIDAD_INVERSA() -> i32 { return 2 }
+fn FUTILIDAD() -> i32 { return 4 }
+fn PODA_TARDIAS() -> i32 { return 8 }
+fn PODA_DELTA() -> i32 { return 16 }
+fn REDUCCION_LOG() -> i32 { return 32 }
+fn DISTANCIA_MATE() -> i32 { return 64 }
+fn NULA_ADAPTATIVA() -> i32 { return 128 }
+# la evaluación afinada (evaluar.afinada) en vez de la de a mano
+fn EVAL_NUEVA() -> i32 { return 256 }
+# capturas malas (una pieza cara toma una barata que está defendida): en la
+# quiescencia no se miran, y en la búsqueda se prueban al final
+fn CAPTURAS_MALAS() -> i32 { return 512 }
+# sin jugada de la tabla, a profundidad 4 o más, se busca una menos (IIR)
+fn REDUCCION_SIN_TABLA() -> i32 { return 1024 }
+# la jugada que respondió bien a la anterior del rival se prueba temprano
+fn CONTRAJUGADA() -> i32 { return 2048 }
+# 4096: la historia castiga las tranquilas que no cortaron (con gravedad)
+fn HISTORIA_CASTIGO() -> i32 { return 4096 }
+# 8192: las jugadas tardías con buena historia se reducen menos, y las de mala
+# historia más (necesita 4096 para que la historia tenga signo)
+fn REDUCCION_HISTORIA() -> i32 { return 8192 }
+# 16384: extensión singular
+fn SINGULAR() -> i32 { return 16384 }
+# 32768: evaluar con la red NNUE (nnue.pesos), si está
+fn NNUE() -> i32 { return 32768 }
+# 65536: historia de continuación: cuánto sirvió esta jugada después de la
+# jugada anterior del rival (pieza y casilla de las dos)
+fn CONTINUACION() -> i32 { return 65536 }
+# 131072: reloj flexible: menos tiempo si la mejor jugada no cambia
+fn TIEMPO_FLEXIBLE() -> i32 { return 131072 }
+# 262144: ProbCut: si una captura, mirada poco hondo, ya pasa beta por mucho,
+# se corta sin mirar el resto
+fn PROBCUT() -> i32 { return 262144 }
+# 524288: corrección de la evaluación: lo que la búsqueda vio que la evaluación
+# se equivoca, según la estructura de peones, se suma a la evaluación para podar
+fn CORRECCION() -> i32 { return 524288 }
+# 1048576: factor de escala en finales que suelen ser tablas (evaluar.escala)
+fn ESCALA() -> i32 { return 1048576 }
+# 2097152: si una captura deja un final de solo reyes y peones, se mira más
+# hondo... (6 jugadas más: las carreras de peones se deciden lejos)
+fn FINAL_PEONES() -> i32 { return 2097152 }
+fn AJUSTES() -> i32 { return 2137599 }
+# ---- márgenes afinables (SPSA) ----
+# 0 futilidad inversa, 1 futilidad, 2 ProbCut, 3 aspiración, 4 y 5 nula
+# (base, divisor), 6 y 7 LMR (base, divisor) * 100, 8 tranquilas antes de podar
+fn par_defecto() -> Vec<i32> {
+    let v: Vec<i32> = vec_new(9)
+    v.push(90)
+    v.push(120)
+    v.push(200)
+    v.push(25)
+    v.push(3)
+    v.push(6)
+    v.push(75)
+    v.push(225)
+    v.push(3)
+    return v
+}
+
+fn _copiar_par(v: Vec<i32>) -> Vec<i32> {
+    let r: Vec<i32> = vec_new(v.len())
+    for i in 0..v.len() { r.push(v[i]) }
+    return r
+}
+
+# cambia los márgenes (y rehace la tabla de LMR si cambió)
+fn poner_par(m: Motor, v: Vec<i32>) {
+    if v.len() != m.par.len() {
+        return
+    }
+    let mut cambia_lmr = false
+    for i in 0..v.len() {
+        if (i == 6 or i == 7) and m.par[i] != v[i] { cambia_lmr = true }
+        m.par[i] = v[i]
+    }
+    if cambia_lmr {
+        m.lmr = _tabla_lmr_con(m.par[6], max(1, m.par[7]))
+    }
+}
+
+fn _con(m: Motor, bit: i32) -> bool { return (m.ajustes & bit) != 0 }
+
+fn poner_ajustes(m: Motor, a: i32) {
+    m.ajustes = a
+    m.ev.nueva = (a & EVAL_NUEVA()) != 0
+    evaluar.usar_nnue(m.ev, (a & NNUE()) != 0)
+    m.ev.escalar = (a & ESCALA()) != 0
+    # las tablas de la continuación (4 MB) y de la corrección, solo si se usan
+    if (a & CONTINUACION()) != 0 and m.cont.len() == 0 {
+        for i in 0..1024 * 1024 { m.cont.push(0) }
+    }
+    if (a & CORRECCION()) != 0 and m.corr.len() == 0 {
+        for i in 0..2 * 16384 { m.corr.push(0) }
+    }
+}
+fn MAX_PLY() -> i32 { return 64 }
+
+# lo que se guarda de cada posición en la tabla: exacto, o una cota
+fn EXACTO() -> i32 { return 0 }
+fn COTA_BAJA() -> i32 { return 1 }
+fn COTA_ALTA() -> i32 { return 2 }
+
+# lo que se le pide a un ayudante: buscar en `pos` una sola jugada de la raíz,
+# a profundidad `prof`, con la ventana (alfa, beta)
+struct Trabajo {
+    id: i32
+    parte: i32
+    pos: reglas.Posicion
+    jugada: i32
+    prof: i32
+    alfa: i32
+    beta: i32
+    segundos: f64
+    modo: i32
+    recargar: bool
+}
+
+# lo que contesta: el valor de esa jugada (o una cota, si quedó fuera de la
+# ventana); completo = no lo pararon ni se le acabó el tiempo
+struct Parcial {
+    id: i32
+    parte: i32
+    valor: i32
+    nodos: i64
+    linea: str
+    completo: bool
+}
+
+# pedido a una región de Lazy SMP: la posición en FEN y las claves previas
+struct Tarea {
+    id: i32
+    fen: str
+    claves: Vec<u64>
+    prof: i32
+    segundos: f64
+    modo: i32
+    ajustes: i32
+    red: str
+    par: Vec<i32>
+    tb: i32
+}
+
+struct Motor {
+    ev: evaluar.Evaluador
+    # tabla de transposición: dos u64 por entrada, [clave ^ datos, datos], así
+    # una entrada a medio escribir no pasa la prueba. Ver _guardar y _leer.
+    tt: Compartida
+    # profundidad * 4 + tipo de cota
+    asesinas: Vec<i32>
+    historia: Vec<i32>
+    nodos: i64
+    inicio: f64
+    limite: f64
+    parar: bool
+    # para que otra región lo pare a mitad de una búsqueda (el "stop" de UCI,
+    # o cuando dejas de dejarlo pensar en tu turno): basta con mandar algo
+    detener: Chan<i32>
+    # si con_info, después de cada profundidad completa manda una línea "info"
+    # de UCI por `info`
+    info: Chan<str>
+    con_info: bool
+    # jugadas de la raíz excluidas (variantes múltiples, extensión singular)
+    excluidas: Vec<i32>
+    # la tabla: tam entradas (potencia de 2), y tam - 1 para el índice
+    tam: i32
+    mascara: i32
+    # Lazy SMP: regiones, MB de tabla y canales con los ayudantes
+    hilos: i32
+    mb: i32
+    trabajos: Chan<Trabajo>
+    parciales: Chan<Parcial>
+    paradas: Chan<i32>
+    ayudantes: Vec<Task<i32>>
+    # canales de Lazy SMP: tareas, uno de parada por región y el de aviso
+    tareas_h: Vec<Chan<Tarea>>
+    paradas_h: Vec<Chan<i32>>
+    listos: Chan<i64>
+    pedido: i32
+    # de dónde cargan la red los ayudantes y si hay que recargarla
+    ruta_red: str
+    red_nueva: bool
+    # el pedido en curso (0: cualquier parada lo detiene)
+    trabajo_id: i32
+    # qué mejoras de la búsqueda están prendidas (un bit cada una; ver PLAN.md)
+    ajustes: i32
+    # cuánto se reduce una jugada tardía: lmr[prof * 64 + número de jugada]
+    lmr: Vec<i32>
+    # contrajugadas: contra[pieza * 128 + casilla] de la última jugada del rival
+    contra: Vec<i32>
+    # extensión singular: la jugada que no se mira en cada ply (0: ninguna)
+    sin: Vec<i32>
+    # historia de continuación: cont[anterior * 1024 + esta], cada una pieza * 64 + casilla
+    cont: Vec<i32>
+    # corrección de la evaluación: corr[turno * 16384 + clave de los peones]
+    corr: Vec<i32>
+    # el tiempo "blando" (el que se querría usar; 0: no hay, se usa limite)
+    blando: f64
+    # límite de nodos (0 = sin límite): blando, se termina la profundidad en curso
+    # y no se empieza otra; duro a 8 veces, por si una profundidad se alarga
+    nodos_tope: i64
+    # los márgenes de la búsqueda que se pueden afinar (SPSA): ver PAR_*
+    par: Vec<i32>
+    # tablas Syzygy: hasta cuántas piezas (0: no hay)
+    tb_max: i32
+    # la jugada anterior (pieza * 64 + casilla) del nodo que está ordenando
+    cu_act: i32
+}
+
+struct Resultado {
+    jugada: i32
+    valor: i32
+    profundidad: i32
+    nodos: i64
+    segundos: f64
+    # la línea que espera, en UCI, separada por espacios
+    linea: str
+}
+
+fn motor(ev: evaluar.Evaluador) -> Motor {
+    let detener: Chan<i32> = chan_new()
+    let info: Chan<str> = chan_new()
+    return motor_con(ev, detener, info, false)
+}
+
+# un motor que se puede parar mandando algo por `detener`, y que informa por
+# `info` si con_info
+fn motor_con(ev: evaluar.Evaluador, detener: Chan<i32>, info: Chan<str>, con_info: bool) -> Motor {
+    let tr: Chan<Trabajo> = chan_new()
+    let pa: Chan<Parcial> = chan_new()
+    let pr: Chan<i32> = chan_new()
+    let m = Motor { ev: ev, tt: compartida_nueva(2), asesinas: vec_new(), historia: vec_new(), nodos: 0, inicio: 0.0,
+                    limite: 0.0, parar: false, detener: detener, info: info, con_info: con_info, excluidas: vec_new(),
+                    tam: 0, mascara: 0, hilos: 1, mb: 0, trabajos: tr, parciales: pa, paradas: pr, ayudantes: vec_new(), tareas_h: vec_new(), paradas_h: vec_new(), listos: chan_new(),
+                    pedido: 0, ruta_red: "red.pesos", red_nueva: false, trabajo_id: 0,
+                    ajustes: AJUSTES(), lmr: _tabla_lmr(), contra: _ceros(16 * 128), sin: _ceros(MAX_PLY()),
+                    cont: vec_new(), corr: vec_new(), blando: 0.0, nodos_tope: to_i64(0), cu_act: -1, par: par_defecto(), tb_max: 0 }
+    _tabla(m, TABLA())
+    # (con todos los ajustes por defecto, también la red NNUE si está nnue.pesos)
+    poner_ajustes(m, AJUSTES())
+    for i in 0..MAX_PLY() * 2 {
+        m.asesinas.push(0)
+    }
+    for i in 0..128 * 128 {
+        m.historia.push(0)
+    }
+    return m
+}
+
+fn _ceros(n: i32) -> Vec<i32> {
+    let v: Vec<i32> = vec_new(n)
+    for i in 0..n {
+        v.push(0)
+    }
+    return v
+}
+
+# dónde se anota la contrajugada de la última jugada hecha en p (-1 si no hay)
+fn _ultima(p: reglas.Posicion) -> i32 {
+    if p.hechas.len() == 0 {
+        return -1
+    }
+    let u = p.hechas[p.hechas.len() - 1]
+    if u == 0 {
+        return -1
+    }
+    let h = reglas.hasta(u)
+    return p.t[h] * 128 + h
+}
+
+# reducciones de las jugadas tardías: 0,75 + ln(prof) * ln(jugada) / 2,25
+fn _tabla_lmr() -> Vec<i32> {
+    return _tabla_lmr_con(75, 225)
+}
+
+fn _tabla_lmr_con(base: i32, div: i32) -> Vec<i32> {
+    let t: Vec<i32> = vec_new(64 * 64)
+    for d in 0..64 {
+        for k in 0..64 {
+            if d == 0 or k == 0 {
+                t.push(0)
+            } else {
+                let ld = log10(to_f64(d)) * 2.302585092994046
+                let lk = log10(to_f64(k)) * 2.302585092994046
+                t.push(to_i32(to_f64(base) / 100.0 + ld * lk / (to_f64(div) / 100.0)))
+            }
+        }
+    }
+    return t
+}
+
+# arma una tabla de `n` entradas (n: potencia de 2)
+fn _tabla(m: Motor, n: i32) {
+    m.tt = compartida_nueva(2 * n)
+    m.tam = n
+    m.mascara = n - 1
+}
+
+# las entradas que caben en `mb` MB (la potencia de 2 más grande; al menos 1024)
+fn entradas_de(mb: i32) -> i32 {
+    let tope = to_i64(max(mb, 1)) * 1048576 / to_i64(BYTES_ENTRADA())
+    let mut n: i64 = 1024
+    while n * 2 <= tope and n < 1073741824 {
+        n = n * 2
+    }
+    return to_i32(n)
+}
+
+# Threads y Hash (MB en total). Si no cambian, la tabla se conserva.
+fn fijar(m: Motor, hilos0: i32, mb0: i32) {
+    let hilos = max(1, min(hilos0, MAX_HILOS()))
+    let mb = max(1, mb0)
+    if hilos == m.hilos and mb == m.mb {
+        return
+    }
+    cerrar(m)
+    m.hilos = hilos
+    m.mb = mb
+    if hilos == 1 {
+        _tabla(m, entradas_de(mb))
+        return
+    }
+    # Lazy SMP: una sola tabla, compartida por la principal y los ayudantes
+    _tabla(m, entradas_de(mb))
+    let li: Chan<i64> = chan_new()
+    m.paradas_h = vec_new()
+    m.tareas_h = vec_new()
+    for i in 1..hilos {
+        let pa: Chan<i32> = chan_new()
+        let ta: Chan<Tarea> = chan_new()
+        m.paradas_h.push(pa)
+        m.tareas_h.push(ta)
+        m.ayudantes.push(spawn lazy(i, m.tt, m.tam, "" + m.ruta_red, ta, li, pa))
+    }
+    m.listos = li
+}
+
+# termina los ayudantes; llamarlo antes de soltar un motor con varias regiones
+fn cerrar(m: Motor) {
+    if m.ayudantes.len() > 0 {
+        m.trabajos.close()
+        for i in 0..m.tareas_h.len() {
+            match m.tareas_h.get(i) {
+                Some(c) => { c.close() }
+                None => {}
+            }
+        }
+        while let Some(t) = m.ayudantes.pop() {
+            t.join()
+        }
+    }
+    m.hilos = 1
+}
+
+# los ayudantes recargan la red en la próxima búsqueda
+fn avisar_red(m: Motor) {
+    m.red_nueva = true
+}
+
+# olvida lo aprendido de partidas anteriores (para empezar una nueva)
+fn limpiar(m: Motor) {
+    for i in 0..2 * m.tam {
+        m.tt.poner(i, 0)
+    }
+    for i in 0..m.historia.len() {
+        m.historia[i] = 0
+    }
+    for i in 0..m.cont.len() {
+        m.cont[i] = 0
+    }
+    for i in 0..m.corr.len() {
+        m.corr[i] = 0
+    }
+}
+
+fn _indice(m: Motor, z: u64) -> i32 {
+    return to_i32(z & to_u64(m.mascara))
+}
+
+# un mate a `ply` jugadas de la raíz se guarda relativo a la posición
+fn _a_tabla(v: i32, ply: i32) -> i32 {
+    if v > MATE() - 1000 { return v + ply }
+    if v < -MATE() + 1000 { return v - ply }
+    return v
+}
+
+fn _de_tabla(v: i32, ply: i32) -> i32 {
+    if v > MATE() - 1000 { return v - ply }
+    if v < -MATE() + 1000 { return v + ply }
+    return v
+}
+
+fn _guardar(m: Motor, z: u64, jugada: i32, valor: i32, prof: i32, cota: i32, ply: i32) {
+    let i = _indice(m, z) * 2
+    # (de a pares: clave y datos se leen y escriben juntos, nunca mezclados)
+    let viejo: u64 = match m.tt.buscar_par(i, z) {
+        Some(v) => v
+        None => to_u64(0)
+    }
+    let misma = viejo != to_u64(0)
+    let pc_viejo = to_i32((viejo >> to_u64(41)) & to_u64(4095)) - 1
+    # se reemplaza si es otra posición o si esta búsqueda fue más profunda
+    if not misma or prof * 4 >= pc_viejo - 3 {
+        let d = to_u64(jugada & 524287) | (to_u64(_a_tabla(valor, ply) + 1048576) << to_u64(20)) | (to_u64(max(0, prof * 4 + cota + 1)) << to_u64(41))
+        m.tt.poner_par(i, z, d)
+    }
+}
+
+# lo que hay en la tabla para la clave z: datos (0 si no está)
+fn _leer(m: Motor, z: u64) -> u64 {
+    let i = _indice(m, z) * 2
+    match m.tt.buscar_par(i, z) {
+        Some(d) => { return d }
+        None => { return to_u64(0) }
+    }
+}
+fn _d_jugada(d: u64) -> i32 { return to_i32(d & to_u64(524287)) }
+fn _d_valor(d: u64) -> i32 { return to_i32((d >> to_u64(20)) & to_u64(2097151)) - 1048576 }
+fn _d_pc(d: u64) -> i32 { return to_i32((d >> to_u64(41)) & to_u64(4095)) - 1 }
+
+fn _tiempo(m: Motor) {
+    if (m.nodos & 2047) == 0 {
+        if now() - m.inicio > m.limite {
+            m.parar = true
+        }
+        if m.nodos_tope > to_i64(0) and m.nodos > m.nodos_tope * to_i64(8) {
+            m.parar = true
+        }
+        match m.detener.try_recv() {
+            Some(x) => {
+                if m.trabajo_id == 0 or x == m.trabajo_id {
+                    m.parar = true
+                }
+            }
+            None => {}
+        }
+    }
+}
+
+# descarta paradas pendientes de búsquedas anteriores
+fn olvidar_detener(m: Motor) {
+    while let Some(x) = m.detener.try_recv() {
+    }
+}
+
+# puntaje para ordenar las jugadas (más alto, antes); historia con gravedad
+fn _historia(m: Motor, h: i32, b: i32) {
+    let x = m.historia[h]
+    m.historia[h] = x + b - x * abs(b) / 16384
+}
+
+fn _cont(m: Motor, h: i32, b: i32) {
+    let x = m.cont[h]
+    m.cont[h] = x + b - x * abs(b) / 16384
+}
+
+# pieza * 64 + casilla de la última jugada hecha (-1 si no hay)
+fn _cu(p: reglas.Posicion) -> i32 {
+    if p.hechas.len() == 0 {
+        return -1
+    }
+    let u = p.hechas[p.hechas.len() - 1]
+    if u == 0 {
+        return -1
+    }
+    let h = reglas.hasta(u)
+    return (p.t[h] & 15) * 64 + reglas.a64(h)
+}
+
+# pieza * 64 + casilla de la jugada j (antes de hacerla)
+fn _ce(p: reglas.Posicion, j: i32) -> i32 {
+    return (p.t[reglas.desde(j)] & 15) * 64 + reglas.a64(reglas.hasta(j))
+}
+
+# la clave de la estructura de peones (14 bits), sin multiplicar
+fn _clave_peones(p: reglas.Posicion) -> i32 {
+    let mut x = p.bb[1] ^ ((p.bb[9] << to_u64(7)) | (p.bb[9] >> to_u64(57)))
+    x = x ^ (x >> to_u64(29))
+    x = x ^ (x >> to_u64(17))
+    x = x ^ (x >> to_u64(9))
+    return to_i32(x & to_u64(16383))
+}
+
+fn _corr_i(p: reglas.Posicion) -> i32 {
+    return p.turno * 16384 + _clave_peones(p)
+}
+
+fn _puntaje(m: Motor, p: reglas.Posicion, j: i32, de_tabla: i32, ply: i32, u: i32) -> i32 {
+    if j == de_tabla {
+        return 10000000
+    }
+    let v = p.t[reglas.hasta(j)]
+    if v != 0 or reglas.bandera(j) == reglas.AL_PASO() or reglas.corona(j) != 0 {
+        let victima = if v == 0 { 100 } else { evaluar.valor_pieza(reglas.tipo(v)) }
+        let quien = evaluar.valor_pieza(reglas.tipo(p.t[reglas.desde(j)]))
+        let base = if _con(m, CAPTURAS_MALAS()) and captura_mala(p, j) { -1000000 } else { 1000000 }
+        return base + victima * 10 - quien / 10 + evaluar.valor_pieza(reglas.corona(j))
+    }
+    if j == m.asesinas[ply * 2] { return 900000 }
+    if j == m.asesinas[ply * 2 + 1] { return 800000 }
+    if u >= 0 and m.contra[u] == j { return 700000 }
+    let hh = m.historia[reglas.desde(j) * 128 + reglas.hasta(j)]
+    let cu = m.cu_act
+    if cu >= 0 and _con(m, CONTINUACION()) {
+        return hh + m.cont[cu * 1024 + _ce(p, j)] / 2
+    }
+    return hh
+}
+
+# ¿la captura j es mala a primera vista? Una pieza que vale más que la que
+# toma, y la casilla está defendida por el rival: lo más probable es perderla.
+fn captura_mala(p: reglas.Posicion, j: i32) -> bool {
+    if reglas.corona(j) != 0 or reglas.bandera(j) == reglas.AL_PASO() {
+        return false
+    }
+    let v = p.t[reglas.hasta(j)]
+    let a = p.t[reglas.desde(j)]
+    if v == 0 {
+        return false
+    }
+    let gana = evaluar.valor_pieza(reglas.tipo(v))
+    let arriesga = if reglas.tipo(a) == 6 { 0 } else { evaluar.valor_pieza(reglas.tipo(a)) }
+    if arriesga <= gana {
+        return false
+    }
+    return reglas.atacada(p, reglas.hasta(j), 1 - p.turno)
+}
+
+# deja en la posición k la jugada de mayor puntaje entre las que quedan
+fn _elegir(lista: Vec<i32>, puntajes: Vec<i32>, k: i32) {
+    let mut mejor = k
+    for i in k + 1..lista.len() {
+        if puntajes[i] > puntajes[mejor] {
+            mejor = i
+        }
+    }
+    if mejor != k {
+        let a = lista[k]
+        lista[k] = lista[mejor]
+        lista[mejor] = a
+        let b = puntajes[k]
+        puntajes[k] = puntajes[mejor]
+        puntajes[mejor] = b
+    }
+}
+
+fn _excluida(m: Motor, j: i32) -> bool {
+    for i in 0..m.excluidas.len() {
+        if m.excluidas[i] == j {
+            return true
+        }
+    }
+    return false
+}
+
+fn _tiene_piezas(p: reglas.Posicion) -> bool {
+    for i in 0..64 {
+        let pz = p.t[reglas.de64(i)]
+        if pz != 0 and reglas.color(pz) == p.turno {
+            let t = reglas.tipo(pz)
+            if t != 1 and t != 6 {
+                return true
+            }
+        }
+    }
+    return false
+}
+
+fn quiescencia(m: Motor, p: reglas.Posicion, alfa0: i32, beta: i32, ply: i32) -> i32 {
+    m.nodos = m.nodos + 1
+    _tiempo(m)
+    let mut alfa = alfa0
+    let quieto = evaluar.evaluar(p, m.ev)
+    if quieto >= beta {
+        return quieto
+    }
+    if quieto > alfa {
+        alfa = quieto
+    }
+    if ply >= MAX_PLY() - 1 {
+        return quieto
+    }
+    let lista: Vec<i32> = vec_new(32)
+    reglas.generar(p, lista, true)
+    let puntajes: Vec<i32> = vec_new(lista.len())
+    let u = if _con(m, CONTRAJUGADA()) { _ultima(p) } else { -1 }
+    for i in 0..lista.len() {
+        puntajes.push(_puntaje(m, p, lista[i], 0, ply, u))
+    }
+    for k in 0..lista.len() {
+        if m.parar {
+            return 0
+        }
+        _elegir(lista, puntajes, k)
+        let j = lista[k]
+        # poda delta: ni ganando la pieza (y un poco más) se llega a alfa
+        let mut inutil = false
+        if _con(m, PODA_DELTA()) and reglas.corona(j) == 0 {
+            let vic = p.t[reglas.hasta(j)]
+            let gana = if vic == 0 { 100 } else { evaluar.valor_pieza(reglas.tipo(vic)) }
+            if quieto + gana + 200 < alfa {
+                inutil = true
+            }
+        }
+        if not inutil and _con(m, CAPTURAS_MALAS()) and captura_mala(p, j) {
+            inutil = true
+        }
+        if not inutil and reglas.hacer(p, j) {
+            let v = -quiescencia(m, p, -beta, -alfa, ply + 1)
+            reglas.deshacer(p)
+            if v >= beta {
+                return v
+            }
+            if v > alfa {
+                alfa = v
+            }
+        }
+    }
+    return alfa
+}
+
+fn alfabeta(m: Motor, p: reglas.Posicion, prof0: i32, alfa0: i32, beta0: i32, ply: i32, nula: bool) -> i32 {
+    m.nodos = m.nodos + 1
+    _tiempo(m)
+    if m.parar {
+        return 0
+    }
+    let mut alfa = alfa0
+    let mut beta = beta0
+    if ply > 0 {
+        if p.medio >= 100 or reglas.repeticiones(p) >= 2 {
+            return 0
+        }
+        # distancia al mate: desde aquí no se puede hacer nada mejor que un mate
+        # en la jugada siguiente, ni nada peor que recibirlo ya
+        if _con(m, DISTANCIA_MATE()) {
+            alfa = max(alfa, -MATE() + ply)
+            beta = min(beta, MATE() - ply - 1)
+            if alfa >= beta {
+                return alfa
+            }
+        }
+    }
+    let pv = beta - alfa > 1
+    let jaque = reglas.en_jaque(p)
+    let mut prof = prof0
+    if jaque {
+        prof = prof + 1
+    }
+    if prof <= 0 or ply >= MAX_PLY() - 1 {
+        return quiescencia(m, p, alfa, beta, ply)
+    }
+
+    # ¿ya se sabe algo de esta posición? (en la búsqueda sin una jugada, para la
+    # extensión singular, la tabla no sirve: es la misma posición)
+    let sin_j = m.sin[ply]
+    let dt = if sin_j != 0 { to_u64(0) } else { _leer(m, p.clave) }
+    let mut de_tabla = 0
+    if dt != 0 {
+        de_tabla = _d_jugada(dt)
+        let pc = _d_pc(dt)
+        if ply > 0 and pc / 4 >= prof {
+            let v = _de_tabla(_d_valor(dt), ply)
+            let cota = pc % 4
+            if cota == EXACTO() { return v }
+            if cota == COTA_BAJA() and v >= beta { return v }
+            if cota == COTA_ALTA() and v <= alfa { return v }
+        }
+    }
+
+    # Syzygy: solo al entrar en las tablas (tras captura o peón: medio == 0),
+    # porque cada consulta es cara; el resultado va a la tabla de transposición
+    if ply > 0 and sin_j == 0 and m.tb_max > 0 and p.medio == 0 and prof >= 2 and dt == 0 and syzygy.cabe(p, m.tb_max) {
+        let w = syzygy.wdl(p)
+        if w >= 0 {
+            let gana = MATE() - 2000 - ply
+            let v = if w == 4 { gana } else if w == 0 { -gana } else if w == 3 { 1 } else if w == 1 { -1 } else { 0 }
+            _guardar(m, p.clave, 0, v, MAX_PLY(), EXACTO(), ply)
+            return v
+        }
+    }
+
+    # sin jugada de la tabla, lo más probable es que esta rama no se haya
+    # mirado: se busca una menos (y la vuelta siguiente ya trae una buena)
+    if _con(m, REDUCCION_SIN_TABLA()) and de_tabla == 0 and prof >= 4 and ply > 0 {
+        prof = prof - 1
+    }
+
+    # la evaluación de la posición quieta (sin jaque), para las podas
+    let est_cruda = if jaque { -INFINITO() } else { evaluar.evaluar(p, m.ev) }
+    let corr_i = if _con(m, CORRECCION()) and not jaque { _corr_i(p) } else { -1 }
+    let est = if corr_i >= 0 { max(-MATE() + 1000, min(MATE() - 1000, est_cruda + m.corr[corr_i] / 256)) } else { est_cruda }
+
+    # futilidad inversa: cerca de las hojas, si ya se está muy por encima de
+    # beta, el rival no va a dejar llegar aquí
+    if _con(m, FUTILIDAD_INVERSA()) and not pv and not jaque and ply > 0 and prof <= 6 and beta < MATE() - 1000 and beta > -MATE() + 1000 {
+        if est - m.par[0] * prof >= beta {
+            return est
+        }
+    }
+
+    # jugada nula: si aun pasando el turno el rival no alcanza, esto es tan
+    # bueno que no hace falta mirarlo entero
+    if nula and sin_j == 0 and not jaque and prof >= 3 and ply > 0 and _tiene_piezas(p) and est >= beta {
+        let reduccion = if _con(m, NULA_ADAPTATIVA()) { m.par[4] + prof / max(1, m.par[5]) } else { 3 }
+        reglas.pasar(p)
+        let v = -alfabeta(m, p, prof - reduccion, -beta, -beta + 1, ply + 1, false)
+        reglas.despasar(p)
+        if m.parar {
+            return 0
+        }
+        if v >= beta {
+            return beta
+        }
+    }
+
+    # ProbCut: una captura que, mirada 4 menos hondo, pasa beta + 200
+    if _con(m, PROBCUT()) and not pv and not jaque and sin_j == 0 and ply > 0 and prof >= 5 and beta > -MATE() + 1000 and beta < MATE() - 1000 {
+        let rbeta = beta + m.par[2]
+        let caps: Vec<i32> = vec_new(32)
+        reglas.generar(p, caps, true)
+        let mut k = 0
+        while k < caps.len() {
+            let c = caps[k]
+            if not captura_mala(p, c) and reglas.hacer(p, c) {
+                let mut v = -quiescencia(m, p, -rbeta, -rbeta + 1, ply + 1)
+                if v >= rbeta {
+                    v = -alfabeta(m, p, prof - 4, -rbeta, -rbeta + 1, ply + 1, true)
+                }
+                reglas.deshacer(p)
+                if m.parar {
+                    return 0
+                }
+                if v >= rbeta {
+                    _guardar(m, p.clave, c, v, prof - 3, COTA_BAJA(), ply)
+                    return v
+                }
+            }
+            k = k + 1
+        }
+    }
+
+    # extensión singular: ¿la jugada de la tabla es la única buena?
+    let mut extender = 0
+    let antes_piezas = (p.bb[2] | p.bb[3] | p.bb[4] | p.bb[5] | p.bb[10] | p.bb[11] | p.bb[12] | p.bb[13]) != to_u64(0)
+    if _con(m, SINGULAR()) and sin_j == 0 and ply > 0 and prof >= 8 and de_tabla != 0 and dt != 0 {
+        let pc = _d_pc(dt)
+        let vt = _de_tabla(_d_valor(dt), ply)
+        if pc / 4 >= prof - 3 and pc % 4 != COTA_ALTA() and vt < MATE() - 1000 and vt > -MATE() + 1000 {
+            let sb = vt - 2 * prof
+            m.sin[ply] = de_tabla
+            let vs = alfabeta(m, p, prof / 2, sb - 1, sb, ply, false)
+            m.sin[ply] = 0
+            if m.parar {
+                return 0
+            }
+            if vs < sb {
+                extender = de_tabla
+            }
+        }
+    }
+
+    let lista: Vec<i32> = vec_new(64)
+    reglas.generar(p, lista, false)
+    let puntajes: Vec<i32> = vec_new(lista.len())
+    let u = if _con(m, CONTRAJUGADA()) { _ultima(p) } else { -1 }
+    let cu = if _con(m, CONTINUACION()) { _cu(p) } else { -1 }
+    m.cu_act = cu
+    for i in 0..lista.len() {
+        puntajes.push(_puntaje(m, p, lista[i], de_tabla, ply, u))
+    }
+    let mut legales = 0
+    let mut mejor = -INFINITO()
+    let mut mejor_j = 0
+    # futilidad: cerca de las hojas, si ni con un buen margen se llega a alfa,
+    # las jugadas tranquilas (que no dan jaque) no se miran
+    let futil = _con(m, FUTILIDAD()) and not pv and not jaque and ply > 0 and prof <= 3 and alfa > -MATE() + 1000 and est + m.par[1] * prof <= alfa
+    let mut tranquilas = 0
+    let mut podadas = 0
+    let castigo = _con(m, HISTORIA_CASTIGO())
+    let probadas: Vec<i32> = vec_new(if castigo { 32 } else { 0 })
+    for k in 0..lista.len() {
+        _elegir(lista, puntajes, k)
+        let j = lista[k]
+        let tranquila = p.t[reglas.hasta(j)] == 0 and reglas.corona(j) == 0 and reglas.bandera(j) != reglas.AL_PASO()
+        let ce = if cu >= 0 { _ce(p, j) } else { 0 }
+        if (ply == 0 and _excluida(m, j)) or (sin_j != 0 and j == sin_j) {
+            # (jugada excluida: variantes múltiples o extensión singular)
+        } else if reglas.hacer(p, j) {
+            # que la memoria vaya trayendo la entrada de la tabla del hijo
+            m.tt.precargar(_indice(m, p.clave) * 2)
+            let da_jaque = reglas.en_jaque(p)
+            if tranquila {
+                tranquilas = tranquilas + 1
+            }
+            # poda de jugadas tardías: cerca de las hojas, después de varias
+            # jugadas tranquilas, las que siguen (peor ordenadas) no se miran
+            let tardia = _con(m, PODA_TARDIAS()) and not pv and not jaque and ply > 0 and prof <= 4 and tranquila and not da_jaque and legales > 0 and tranquilas > m.par[8] + prof * prof
+            if (futil and tranquila and not da_jaque and legales > 0) or tardia {
+                reglas.deshacer(p)
+                podadas = podadas + 1
+            } else {
+            legales = legales + 1
+            let mut v = 0
+            let mut ext_p = 0
+            if not tranquila and ply < 2 * prof + 8 and _con(m, FINAL_PEONES()) {
+                let piezas = p.bb[2] | p.bb[3] | p.bb[4] | p.bb[5] | p.bb[10] | p.bb[11] | p.bb[12] | p.bb[13]
+                if piezas == to_u64(0) and antes_piezas {
+                    ext_p = 6
+                }
+            }
+            if legales == 1 {
+                let ext = if j == extender { 1 } else { 0 }
+                v = -alfabeta(m, p, prof - 1 + max(ext, ext_p), -beta, -alfa, ply + 1, true)
+            } else {
+                # las jugadas tardías y tranquilas se miran primero menos hondo
+                let mut r = 0
+                if legales > 3 and prof >= 3 and tranquila and not jaque and not da_jaque {
+                    if _con(m, REDUCCION_LOG()) {
+                        r = m.lmr[min(prof, 63) * 64 + min(legales, 63)]
+                        if pv { r = r - 1 }
+                        if j == m.asesinas[ply * 2] or j == m.asesinas[ply * 2 + 1] { r = r - 1 }
+                        if _con(m, REDUCCION_HISTORIA()) {
+                            r = r - m.historia[reglas.desde(j) * 128 + reglas.hasta(j)] / 5000
+                        }
+                        r = max(0, min(r, prof - 2))
+                    } else {
+                        r = if legales > 8 { 2 } else { 1 }
+                    }
+                }
+                v = -alfabeta(m, p, prof - 1 - r + ext_p, -alfa - 1, -alfa, ply + 1, true)
+                if v > alfa and (r > 0 or v < beta) {
+                    v = -alfabeta(m, p, prof - 1 + ext_p, -beta, -alfa, ply + 1, true)
+                }
+            }
+            reglas.deshacer(p)
+            if m.parar {
+                return 0
+            }
+            if castigo and tranquila and v <= alfa {
+                probadas.push(j)
+                if cu >= 0 { probadas.push(ce) } else { probadas.push(-1) }
+            }
+            if v > mejor {
+                mejor = v
+                mejor_j = j
+            }
+            if v > alfa {
+                alfa = v
+            }
+            if alfa >= beta {
+                if tranquila {
+                    if m.asesinas[ply * 2] != j {
+                        m.asesinas[ply * 2 + 1] = m.asesinas[ply * 2]
+                        m.asesinas[ply * 2] = j
+                    }
+                    let h = reglas.desde(j) * 128 + reglas.hasta(j)
+                    if castigo {
+                        let b = min(16 * prof * prof + 32, 4000)
+                        _historia(m, h, b)
+                        if cu >= 0 { _cont(m, cu * 1024 + ce, b) }
+                        let mut q = 0
+                        while q < probadas.len() {
+                            let o = probadas[q]
+                            _historia(m, reglas.desde(o) * 128 + reglas.hasta(o), -b)
+                            let oc = probadas[q + 1]
+                            if cu >= 0 and oc >= 0 { _cont(m, cu * 1024 + oc, -b) }
+                            q = q + 2
+                        }
+                    } else {
+                        m.historia[h] = min(m.historia[h] + prof * prof, 600000)
+                    }
+                    if _con(m, CONTRAJUGADA()) {
+                        let u = _ultima(p)
+                        if u >= 0 { m.contra[u] = j }
+                    }
+                }
+                if sin_j == 0 { _guardar(m, p.clave, j, alfa, prof, COTA_BAJA(), ply) }
+                if corr_i >= 0 and tranquila and alfa > est and alfa < MATE() - 1000 {
+                    _corregir(m, corr_i, alfa - est_cruda, prof)
+                }
+                return alfa
+            }
+            }
+        }
+    }
+    if legales == 0 {
+        # todas podadas (hay jugadas, pero ninguna llega a alfa)
+        if podadas > 0 {
+            return alfa
+        }
+        return if jaque { -MATE() + ply } else { 0 }
+    }
+    let cota = if mejor > alfa0 { EXACTO() } else { COTA_ALTA() }
+    if sin_j == 0 { _guardar(m, p.clave, mejor_j, mejor, prof, cota, ply) }
+    if corr_i >= 0 and mejor > -MATE() + 1000 and mejor < MATE() - 1000 {
+        let calma = mejor_j == 0 or p.t[reglas.hasta(mejor_j)] == 0
+        if calma and (cota == EXACTO() or mejor < est) {
+            _corregir(m, corr_i, mejor - est_cruda, prof)
+        }
+    }
+    return mejor
+}
+
+# la corrección se acerca a lo que vio la búsqueda (más cuanto más hondo)
+fn _corregir(m: Motor, i: i32, dif: i32, prof: i32) {
+    let w = min(prof + 1, 16)
+    let d = max(-4000, min(4000, dif)) * 256
+    let x = (m.corr[i] * (256 - w) + d * w) / 256
+    m.corr[i] = max(-64 * 256, min(64 * 256, x))
+}
+
+# las jugadas de la línea que espera el motor (como números), desde `primera`
+# siguiendo la tabla de posiciones
+fn linea_pv(m: Motor, p: reglas.Posicion, primera: i32, largo: i32) -> Vec<i32> {
+    let r: Vec<i32> = vec_new()
+    let mut j = primera
+    while j != 0 and r.len() < largo {
+        let ls = reglas.legales(p)
+        let mut es_legal = false
+        for i in 0..ls.len() {
+            if ls[i] == j { es_legal = true }
+        }
+        if not es_legal or not reglas.hacer(p, j) {
+            j = 0
+        } else {
+            r.push(j)
+            j = _d_jugada(_leer(m, p.clave))
+        }
+    }
+    for i in 0..r.len() {
+        reglas.deshacer(p)
+    }
+    return r
+}
+
+# índice en la tabla (para quien arme su propia búsqueda, como el analizador)
+fn indice(m: Motor, z: u64) -> i32 {
+    return _indice(m, z)
+}
+
+# la jugada guardada en la tabla para la clave z, o 0
+fn jugada_de_tabla(m: Motor, z: u64) -> i32 {
+    return _d_jugada(_leer(m, z))
+}
+
+# la línea que espera el motor, siguiendo la tabla desde la posición
+fn _linea(m: Motor, p: reglas.Posicion, primera: i32) -> str {
+    let mut s = ""
+    let mut hechas = 0
+    let mut j = primera
+    while j != 0 and hechas < 12 {
+        let ls = reglas.legales(p)
+        let mut es_legal = false
+        for i in 0..ls.len() {
+            if ls[i] == j { es_legal = true }
+        }
+        if not es_legal or not reglas.hacer(p, j) {
+            j = 0
+        } else {
+            s = s + reglas.texto_uci(j) + " "
+            hechas = hechas + 1
+            j = _d_jugada(_leer(m, p.clave))
+        }
+    }
+    for i in 0..hechas {
+        reglas.deshacer(p)
+    }
+    return s
+}
+
+# Busca la mejor jugada para la posición, hasta `prof_max` jugadas o
+# `segundos`, lo que pase primero. La posición queda como estaba.
+fn pensar(m: Motor, p: reglas.Posicion, prof_max: i32, segundos: f64) -> Resultado {
+    if m.hilos > 1 and m.ayudantes.len() > 0 and m.excluidas.len() == 0 {
+        return _pensar_lazy(m, p, prof_max, segundos)
+    }
+    return _pensar_solo(m, p, prof_max, segundos)
+}
+
+fn _pensar_solo(m: Motor, p: reglas.Posicion, prof_max: i32, segundos: f64) -> Resultado {
+    m.inicio = now()
+    m.limite = segundos
+    m.parar = false
+    m.nodos = 0
+    for i in 0..m.asesinas.len() {
+        m.asesinas[i] = 0
+    }
+    let ls = reglas.legales(p)
+    let mut r = Resultado { jugada: 0, valor: 0, profundidad: 0, nodos: 0, segundos: 0.0, linea: "" }
+    if ls.len() > 0 {
+        r.jugada = ls[0]
+    }
+    if ls.len() <= 1 {
+        return r
+    }
+    let mut d = 1
+    let mut estable = 0
+    while d <= min(prof_max, MAX_PLY() - 2) and not m.parar {
+        let antes = r.jugada
+        let mut v = 0
+        if _con(m, ASPIRACION()) and d >= 5 and r.valor < MATE() - 1000 and r.valor > -MATE() + 1000 {
+            # ventana de aspiración: primero cerca del valor anterior; si se
+            # sale, se agranda hacia ese lado y se vuelve a buscar
+            let mut delta = max(5, m.par[3])
+            let mut a = r.valor - delta
+            let mut b = r.valor + delta
+            let mut listo = false
+            while not listo {
+                v = alfabeta(m, p, d, a, b, 0, false)
+                if m.parar {
+                    listo = true
+                } else if v <= a {
+                    a = max(-INFINITO(), a - delta)
+                    delta = delta * 2
+                    if delta > 1000 { a = -INFINITO() }
+                } else if v >= b {
+                    b = min(INFINITO(), b + delta)
+                    delta = delta * 2
+                    if delta > 1000 { b = INFINITO() }
+                } else {
+                    listo = true
+                }
+            }
+        } else {
+            v = alfabeta(m, p, d, -INFINITO(), INFINITO(), 0, false)
+        }
+        if not m.parar {
+            let jt = _d_jugada(_leer(m, p.clave))
+            if jt != 0 {
+                r.jugada = jt
+            }
+            r.valor = v
+            r.profundidad = d
+            if m.con_info {
+                let ms = to_i64((now() - m.inicio) * 1000.0)
+                let nps = if ms > 0 { m.nodos * 1000 / ms } else { m.nodos }
+                m.info.send("info depth " + a_texto(d) + " score " + texto_uci_valor(v) + " nodes " + a_texto(m.nodos) +
+                            " nps " + a_texto(nps) + " time " + a_texto(ms) + " pv " + _linea(m, p, r.jugada))
+            }
+            # con un mate seguro (la búsqueda ya cubre todo el mate) no sigue,
+            # salvo en go infinite
+            if (v > MATE() - 1000 or v < -MATE() + 1000) and prof_max < 1000 and d >= 2 * (MATE() - abs(v)) + 4 {
+                m.parar = true
+            }
+            # límite de nodos (para etiquetar): la profundidad terminada vale
+            if m.nodos_tope > to_i64(0) and m.nodos >= m.nodos_tope {
+                m.parar = true
+            }
+            # el reloj flexible: si la mejor no cambia, alcanza con menos
+            if m.blando > 0.0 and d >= 6 {
+                estable = if r.jugada == antes { estable + 1 } else { 0 }
+                let f = if estable >= 6 { 0.45 } else if estable >= 3 { 0.7 } else if estable == 0 { 1.6 } else { 1.0 }
+                if now() - m.inicio > m.blando * f {
+                    m.parar = true
+                }
+            }
+        }
+        d = d + 1
+    }
+    r.nodos = m.nodos
+    r.segundos = now() - m.inicio
+    r.linea = _linea(m, p, r.jugada)
+    return r
+}
+
+# ---- Lazy SMP ----
+# Las ayudantes buscan la misma posición sobre la misma tabla (la mitad, una
+# profundidad adelante). Al terminar la principal, se las para y se espera.
+
+fn _pensar_lazy(m: Motor, p: reglas.Posicion, prof_max: i32, segundos: f64) -> Resultado {
+    m.pedido = m.pedido + 1
+    let id = m.pedido
+    let fen = reglas.a_fen(p)
+    let n = m.paradas_h.len()
+    for i in 0..n {
+        let cl: Vec<u64> = vec_new()
+        for k in 0..p.claves.len() { cl.push(p.claves[k]) }
+        match m.tareas_h.get(i) {
+            Some(c) => { c.send(Tarea { id: id, fen: "" + fen, claves: cl, prof: prof_max, segundos: segundos + 1.0,
+                              modo: m.ev.modo, ajustes: m.ajustes, red: "" + m.ev.nn_ruta, par: _copiar_par(m.par), tb: m.tb_max }) }
+            None => {}
+        }
+    }
+    let r = _pensar_solo(m, p, prof_max, segundos)
+    for i in 0..n {
+        match m.paradas_h.get(i) {
+            Some(c) => { c.send(id) }
+            None => {}
+        }
+    }
+    let mut nodos = r.nodos
+    for i in 0..n {
+        match m.listos.recv() {
+            Some(x) => { nodos = nodos + x }
+            None => {}
+        }
+    }
+    r.nodos = nodos
+    return r
+}
+
+task lazy(k: i32, tt: Compartida, tam: i32, ruta_red: str, tareas: Chan<Tarea>, listos: Chan<i64>, parada: Chan<i32>) -> i32 {
+    let ev = evaluar.evaluador()
+    match evaluar.cargar_red(ruta_red) {
+        Ok(r) => { evaluar.poner_red(ev, r) }
+        Err(e) => {}
+    }
+    let info: Chan<str> = chan_new()
+    let m = motor_con(ev, parada, info, false)
+    m.tt = tt
+    m.tam = tam
+    m.mascara = tam - 1
+    let p = reglas.inicial()
+    let mut hechas = 0
+    while let Some(t) = tareas.recv() {
+        reglas.fen_en(p, t.fen)
+        for i in 0..t.claves.len() { p.claves.push(t.claves[i]) }
+        m.ev.modo = t.modo
+        if t.red != m.ev.nn_ruta { evaluar.poner_red_nnue(m.ev, t.red) }
+        poner_ajustes(m, t.ajustes)
+        poner_par(m, t.par)
+        m.tb_max = t.tb
+        m.trabajo_id = t.id
+        m.inicio = now()
+        m.limite = t.segundos
+        m.parar = false
+        m.nodos = 0
+        for i in 0..m.asesinas.len() {
+            m.asesinas[i] = 0
+        }
+        let mut d = 1 + (k % 2)
+        while d <= min(t.prof, MAX_PLY() - 2) and not m.parar {
+            alfabeta(m, p, d, -INFINITO(), INFINITO(), 0, false)
+            d = d + 1
+        }
+        # si terminó antes de que la paren (profundidad máxima), espera el "para"
+        while not m.parar {
+            match parada.recv() {
+                Some(x) => { if x == t.id { m.parar = true } }
+                None => { m.parar = true }
+            }
+        }
+        m.trabajo_id = 0
+        listos.send(m.nodos)
+        hechas = hechas + 1
+    }
+    return hechas
+}
+
+# ---- varias regiones ---------------------------------------------------------------------
+
+# Un ayudante: su motor en su región; recibe trabajos y manda lo que sabe
+# después de cada profundidad.
+task ayudante(ruta_red: str, mb: i32, trabajos: Chan<Trabajo>, parciales: Chan<Parcial>, paradas: Chan<i32>) -> i32 {
+    let ev = evaluar.evaluador()
+    let mut hay_red = false
+    match evaluar.cargar_red(ruta_red) {
+        Ok(r) => {
+            evaluar.poner_red(ev, r)
+            hay_red = true
+        }
+        Err(e) => {}
+    }
+    let info: Chan<str> = chan_new()
+    let m = motor_con(ev, paradas, info, false)
+    _tabla(m, entradas_de(mb))
+    let mut hechos = 0
+    while let Some(t) = trabajos.recv() {
+        if t.recargar {
+            match evaluar.cargar_red(ruta_red) {
+                Ok(r) => {
+                    evaluar.poner_red(m.ev, r)
+                    hay_red = true
+                }
+                Err(e) => {}
+            }
+        }
+        m.ev.modo = if hay_red or t.modo == evaluar.AFINADA() { t.modo } else { evaluar.A_MANO() }
+        _trabajar(m, t, parciales)
+        hechos = hechos + 1
+    }
+    return hechos
+}
+
+fn _esta(v: Vec<i32>, j: i32) -> bool {
+    for i in 0..v.len() {
+        if v[i] == j {
+            return true
+        }
+    }
+    return false
+}
+
+fn _trabajar(m: Motor, t: Trabajo, parciales: Chan<Parcial>) {
+    let p = t.pos
+    m.trabajo_id = t.id
+    m.inicio = now()
+    m.limite = t.segundos
+    m.parar = false
+    m.nodos = 0
+    # un "para" de este pedido que llegó antes de empezar (los viejos se botan)
+    let mut leer = true
+    while leer {
+        match m.detener.try_recv() {
+            Some(x) => {
+                if x == t.id {
+                    m.parar = true
+                    leer = false
+                }
+            }
+            None => { leer = false }
+        }
+    }
+    for i in 0..m.asesinas.len() {
+        m.asesinas[i] = 0
+    }
+    # solo esta jugada en la raíz
+    m.excluidas = vec_new()
+    let ls = reglas.legales(p)
+    for i in 0..ls.len() {
+        if ls[i] != t.jugada {
+            m.excluidas.push(ls[i])
+        }
+    }
+    let mut v = 0
+    let mut linea = ""
+    if not m.parar {
+        v = alfabeta(m, p, t.prof, t.alfa, t.beta, 0, false)
+        if not m.parar {
+            linea = _linea(m, p, t.jugada)
+        }
+    }
+    m.excluidas = vec_new()
+    m.trabajo_id = 0
+    parciales.send(Parcial { id: t.id, parte: t.parte, valor: v, nodos: m.nodos, linea: linea, completo: not m.parar })
+}
+
+# lo que se sabe de cada jugada de la raíz en la profundidad que se está buscando
+fn ESPERA() -> i32 { return 0 }
+fn EN_VUELO() -> i32 { return 1 }
+fn RESUELTA() -> i32 { return 2 }
+# lo que hay que preguntarle a una jugada en espera
+fn NULA() -> i32 { return 0 }
+fn ENTERA() -> i32 { return 1 }
+# (y si todavía no se sabe la mejor: guarda el resultado para después)
+fn BAJA() -> i32 { return 2 }
+fn ALTA() -> i32 { return 3 }
+
+fn _mandar(m: Motor, p: reglas.Posicion, id: i32, k: i32, j: i32, prof: i32, alfa: i32, beta: i32, quedan: f64) {
+    m.trabajos.send(Trabajo { id: id, parte: k, pos: reglas.copiar(p), jugada: j, prof: prof, alfa: alfa, beta: beta,
+                              segundos: max(quedan, 0.001), modo: m.ev.modo, recargar: m.red_nueva })
+}
+
+fn _parar_todo(m: Motor, id: i32, cuantos: i32) {
+    for x in 0..cuantos {
+        m.paradas.send(id)
+    }
+}
+
+fn _pensar_repartido(m: Motor, p: reglas.Posicion, prof_max: i32, segundos: f64) -> Resultado {
+    let inicio = now()
+    # las primeras profundidades, solo (son instantáneas): dan la mejor jugada
+    # para empezar y llenan la tabla para ordenar
+    let r = _pensar_solo(m, p, min(prof_max, 4), segundos)
+    let mut parado = m.parar
+    if parado or r.profundidad < 4 or r.profundidad >= prof_max or r.valor > MATE() - 1000 or r.valor < -MATE() + 1000 {
+        return r
+    }
+    # el orden de la raíz: la mejor de la vuelta anterior primero
+    let lista = reglas.legales(p)
+    let puntajes: Vec<i32> = vec_new()
+    let u = if _con(m, CONTRAJUGADA()) { _ultima(p) } else { -1 }
+    m.cu_act = -1
+    for i in 0..lista.len() {
+        puntajes.push(_puntaje(m, p, lista[i], r.jugada, 0, u))
+    }
+    for k in 0..lista.len() {
+        _elegir(lista, puntajes, k)
+    }
+    let n = lista.len()
+    let estado: Vec<i32> = vec_new()
+    let pide: Vec<i32> = vec_new()
+    let cota: Vec<i32> = vec_new()
+    let ventana_b: Vec<i32> = vec_new()
+    for k in 0..n {
+        estado.push(0)
+        pide.push(0)
+        cota.push(0)
+        ventana_b.push(0)
+    }
+    let mut total: i64 = r.nodos
+    m.pedido = m.pedido + 1
+    let id = m.pedido
+    let mut d = r.profundidad + 1
+    let mut seguir = true
+    while seguir and d <= min(prof_max, MAX_PLY() - 2) {
+        let anterior = r.valor
+        # la primera, entera; las otras, con ventana nula contra el valor de la
+        # vuelta anterior (adivinando que la primera va a dar algo parecido)
+        let mut mejor_k = -1
+        let mut mejor_v = -INFINITO()
+        let mut linea = ""
+        let mut primera = false
+        let mut en_vuelo = 0
+        let mut resueltas = 0
+        for k in 0..n {
+            estado[k] = ESPERA()
+            pide[k] = NULA()
+        }
+        estado[0] = EN_VUELO()
+        cota[0] = -INFINITO()
+        ventana_b[0] = INFINITO()
+        _mandar(m, p, id, 0, lista[0], d, -INFINITO(), INFINITO(), segundos - (now() - inicio))
+        en_vuelo = 1
+        let mut incompleta = false
+        while resueltas < n and not incompleta {
+            # mandar lo que espera, mientras haya ayudantes libres
+            let mut k = 1
+            while k < n and en_vuelo < m.hilos {
+                if estado[k] == ESPERA() and (primera or pide[k] == NULA()) and pide[k] != BAJA() and pide[k] != ALTA() {
+                    let b = if primera { mejor_v } else { anterior }
+                    if pide[k] == NULA() {
+                        cota[k] = b
+                        ventana_b[k] = b + 1
+                        # desde la raíz se busca con el signo del que mueve: la
+                        # jugada se hace adentro, así que la ventana va tal cual
+                        _mandar(m, p, id, k, lista[k], d, b, b + 1, segundos - (now() - inicio))
+                    } else {
+                        cota[k] = b
+                        ventana_b[k] = INFINITO()
+                        _mandar(m, p, id, k, lista[k], d, b, INFINITO(), segundos - (now() - inicio))
+                    }
+                    estado[k] = EN_VUELO()
+                    en_vuelo = en_vuelo + 1
+                }
+                k = k + 1
+            }
+            # esperar un resultado
+            match m.parciales.try_recv() {
+                Some(pc) => {
+                    if pc.id == id {
+                        en_vuelo = en_vuelo - 1
+                        total = total + pc.nodos
+                        let k2 = pc.parte
+                        if not pc.completo {
+                            incompleta = true
+                        } else if k2 == 0 {
+                            mejor_v = pc.valor
+                            mejor_k = 0
+                            linea = pc.linea
+                            primera = true
+                            estado[0] = RESUELTA()
+                            resueltas = resueltas + 1
+                            # lo que llegó antes de saber la mejor
+                            for x in 1..n {
+                                if estado[x] == ESPERA() and pide[x] == BAJA() {
+                                    if cota[x] <= mejor_v {
+                                        estado[x] = RESUELTA()
+                                        resueltas = resueltas + 1
+                                    } else {
+                                        pide[x] = NULA()
+                                    }
+                                } else if estado[x] == ESPERA() and pide[x] == ALTA() {
+                                    pide[x] = ENTERA()
+                                }
+                            }
+                        } else {
+                            let v = pc.valor
+                            if v <= cota[k2] {
+                                # no es mejor que la cota
+                                if not primera {
+                                    estado[k2] = ESPERA()
+                                    pide[k2] = BAJA()
+                                } else if cota[k2] <= mejor_v {
+                                    estado[k2] = RESUELTA()
+                                    resueltas = resueltas + 1
+                                } else {
+                                    estado[k2] = ESPERA()
+                                    pide[k2] = NULA()
+                                }
+                            } else if v >= ventana_b[k2] {
+                                # puede ser mejor: hay que buscarla entera
+                                estado[k2] = ESPERA()
+                                pide[k2] = if primera { ENTERA() } else { ALTA() }
+                                if ventana_b[k2] == INFINITO() {
+                                    # (con ventana entera arriba no puede pasar)
+                                    estado[k2] = RESUELTA()
+                                    resueltas = resueltas + 1
+                                }
+                            } else {
+                                # el valor exacto
+                                estado[k2] = RESUELTA()
+                                resueltas = resueltas + 1
+                                if primera and v > mejor_v {
+                                    mejor_v = v
+                                    mejor_k = k2
+                                    linea = pc.linea
+                                } else if not primera {
+                                    # se sabe exacto pero falta la primera:
+                                    # se vuelve a mirar cuando se sepa
+                                    estado[k2] = ESPERA()
+                                    pide[k2] = ALTA()
+                                    resueltas = resueltas - 1
+                                }
+                            }
+                        }
+                    }
+                }
+                None => {
+                    match m.detener.try_recv() {
+                        Some(x) => { incompleta = true }
+                        None => {
+                            if now() - inicio > segundos {
+                                incompleta = true
+                            } else {
+                                sleep(0.0005)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if incompleta {
+            # se para todo lo que está en vuelo y se espera que vuelva
+            parado = true
+            seguir = false
+            let mut vueltas = 0
+            while en_vuelo > 0 {
+                if vueltas % 20 == 0 {
+                    _parar_todo(m, id, en_vuelo)
+                }
+                vueltas = vueltas + 1
+                match m.parciales.try_recv() {
+                    Some(pc) => {
+                        if pc.id == id {
+                            en_vuelo = en_vuelo - 1
+                            total = total + pc.nodos
+                        }
+                    }
+                    None => { sleep(0.001) }
+                }
+            }
+            # si la primera alcanzó a terminar y otra resultó mejor, se usa
+            if primera and mejor_k > 0 {
+                r.jugada = lista[mejor_k]
+                r.valor = mejor_v
+                r.linea = linea
+            }
+        } else {
+            r.jugada = lista[mejor_k]
+            r.valor = mejor_v
+            r.linea = linea
+            r.profundidad = d
+            # la nueva mejor pasa adelante (las demás quedan en su orden)
+            if mejor_k > 0 {
+                let j = lista[mejor_k]
+                let mut x = mejor_k
+                while x > 0 {
+                    lista[x] = lista[x - 1]
+                    x = x - 1
+                }
+                lista[0] = j
+            }
+            if m.con_info {
+                let ms = to_i64((now() - inicio) * 1000.0)
+                let nps = if ms > 0 { total * 1000 / ms } else { total }
+                m.info.send("info depth " + a_texto(d) + " score " + texto_uci_valor(r.valor) + " nodes " + a_texto(total) +
+                            " nps " + a_texto(nps) + " time " + a_texto(ms) + " pv " + r.linea)
+            }
+            if (r.valor > MATE() - 1000 or r.valor < -MATE() + 1000) and prof_max < 1000 {
+                seguir = false
+            }
+            # si no alcanza el tiempo para otra vuelta (tarda varias veces la
+            # anterior), mejor no empezarla
+            d = d + 1
+        }
+    }
+    m.parar = parado
+    r.nodos = total
+    r.segundos = now() - inicio
+    if len(r.linea) == 0 {
+        r.linea = texto_uci(r.jugada)
+    }
+    return r
+}
+
+fn texto_uci(j: i32) -> str {
+    return reglas.texto_uci(j) + " "
+}
+
+# el valor como lo pide UCI: "cp 25" o "mate 3" (negativo si recibe mate)
+fn texto_uci_valor(v: i32) -> str {
+    if v > MATE() - 1000 {
+        return "mate " + a_texto((MATE() - v + 1) / 2)
+    }
+    if v < -MATE() + 1000 {
+        return "mate -" + a_texto((MATE() + v + 1) / 2)
+    }
+    return "cp " + a_texto(v)
+}
+
+# el valor como texto: "+1.25" o "mate en 3"
+fn texto_valor(v: i32) -> str {
+    if v > MATE() - 1000 {
+        return "mate en " + a_texto((MATE() - v + 1) / 2)
+    }
+    if v < -MATE() + 1000 {
+        return "recibe mate en " + a_texto((MATE() + v + 1) / 2)
+    }
+    let signo = if v >= 0 { "+" } else { "-" }
+    let a = abs(v)
+    let centesimos = a % 100
+    return signo + a_texto(a / 100) + "." + (if centesimos < 10 { "0" } else { "" }) + a_texto(centesimos)
+}
