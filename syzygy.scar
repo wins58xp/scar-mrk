@@ -2,6 +2,9 @@
 
 use "reglas"
 
+# en el mismo proceso: sin worker aparte (su ruta quedaría fija en el binario)
+extern lib "scarsyzygy" en_proceso
+
 extern "C" fn scar_tb_iniciar(ruta: str) -> i32 from "scarsyzygy"
 extern "C" fn scar_tb_wdl(b: u64, n: u64, k: u64, q: u64, r: u64, a: u64, c: u64, p: u64, al_paso: i32, turno: i32) -> i32 from "scarsyzygy"
 extern "C" fn scar_tb_raiz(b: u64, n: u64, k: u64, q: u64, r: u64, a: u64, c: u64, p: u64, medio: i32, al_paso: i32, turno: i32) -> i32 from "scarsyzygy"

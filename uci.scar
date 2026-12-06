@@ -10,7 +10,7 @@ use "repertorio"
 use "nnue"
 use "texto"
 
-fn VERSION() -> str { return "0.1.0-alfa" }
+fn VERSION() -> str { return "0.1.1-alfa" }
 fn NOMBRE() -> str { return "Scar Mrk" }
 # la red que usa el motor si no se le dice otra (red= o ArchivoNNUE): la red
 # propia publicada, hecha solo con partidas y evaluaciones de SCAR
