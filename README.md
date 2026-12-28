@@ -30,15 +30,18 @@ Own test, not an official rating: against Fruit 2.1 at 1 s per move, 300 games,
 
 ## Building from source
 
-With the SCAR compiler, version 0.5.0 or newer (it needs the `libscarsyzygy`
-library that `./instalar.sh` builds):
+With a SCAR compiler from 2026-12-28 or later (the current Scar Nous; the next public
+release will be 0.8.0). It needs the `libscarsyzygy` library that `./install.sh` builds:
 
-    scar build --rapido uci.scar -o scar_mrk
+    scar build --fast uci.scar -o scar_mrk
+
+The release binary was built from commit `ed0a95b`, with the Spanish names of
+SCAR 0.5; that commit still builds with SCAR 0.5.
 
 Portable static binary (what the release uses), from the generated C:
 
     clang -std=c11 -O3 -flto -ffp-contract=off -fbracket-depth=100000 \
-      -fstack-protector -D_FORTIFY_SOURCE=2 -DSCAR_RAPIDO -fwrapv -DNDEBUG \
+      -fstack-protector -D_FORTIFY_SOURCE=2 -DSCAR_FAST -fwrapv -DNDEBUG \
       -static -march=x86-64-v3 -o scar_mrk scar_mrk.c \
       SCAR/native/scarsyzygy.c -lm -lpthread
 

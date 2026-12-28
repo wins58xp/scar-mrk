@@ -2,11 +2,11 @@
 # 1.e4 casi siempre, a veces 1.d4; negras: Caro-Kann y Petrov contra 1.e4,
 # Eslava o Gambito de Dama rehusado contra 1.d4. Cada línea va en UCI desde la
 # posición inicial, con su peso.
-use "reglas"
-use "texto"
-use "libro"
+use "rules"
+use "text"
+use "book"
 
-fn _blancas() -> Vec<str> {
+fn _white() -> Vec<str> {
     return [
         # 1.e4 e5: Ruy López cerrada y Berlín; contra la Petrov y la Philidor
         "3 e2e4 e7e5 g1f3 b8c6 f1b5 a7a6 b5a4 g8f6 e1g1 f8e7 f1e1 b7b5 a4b3 d7d6 c2c3 e8g8 h2h3",
@@ -36,7 +36,7 @@ fn _blancas() -> Vec<str> {
     ]
 }
 
-fn _negras() -> Vec<str> {
+fn _black() -> Vec<str> {
     return [
         # contra 1.e4: Caro-Kann (clásica, avance, cambio, Panov, dos caballos)
         "4 e2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 c8f5 e4g3 f5g6 h2h4 h7h6 g1f3 b8d7 h4h5 g6h7 f1d3 h7d3 d1d3 e7e6",
@@ -67,49 +67,49 @@ fn _negras() -> Vec<str> {
 
 # El libro del repertorio de un color (0 blancas, 1 negras): cada línea se anota
 # como tablas (así cuenta como "buena": ver libro.PISO) tantas veces como su peso.
-fn libro_de(color: i32) -> libro.Libro {
-    let l = libro.nuevo(40, 1 << 16)
-    let lineas = if color == 0 { _blancas() } else { _negras() }
-    for i in 0..lineas.len() {
-        let s = reglas.en(lineas, i)
-        let ws = texto.dividir_espacios(s)
-        let peso: i32 = match int(reglas.en(ws, 0)) {
+fn book_of(color: i32) -> book.Book {
+    let l = book.new(40, 1 << 16)
+    let lines_ = if color == 0 { _white() } else { _black() }
+    for i in 0..lines_.len() {
+        let s = rules.en(lines_, i)
+        let ws = text.split_whitespace(s)
+        let weight: i32 = match int(rules.en(ws, 0)) {
             Ok(n) => n
             Err(e) => 1
         }
-        let jugadas = texto.subtexto(s, len(reglas.en(ws, 0)) + 1, len(s))
-        for k in 0..peso * 2 {
-            libro.anotar_linea(l, "1/2-1/2 " + jugadas)
+        let moves = text.substr(s, len(rules.en(ws, 0)) + 1, len(s))
+        for k in 0..weight * 2 {
+            book.note_line(l, "1/2-1/2 " + moves)
         }
     }
     return l
 }
 
 # ¿cuántas jugadas de la línea i (de ese color) se pudieron leer? (para la prueba)
-fn largo_valido(color: i32, i: i32) -> Vec<i32> {
-    let lineas = if color == 0 { _blancas() } else { _negras() }
-    let ws = texto.dividir_espacios(reglas.en(lineas, i))
-    let p = reglas.inicial()
+fn valid_length(color: i32, i: i32) -> Vec<i32> {
+    let lines_ = if color == 0 { _white() } else { _black() }
+    let ws = text.split_whitespace(rules.en(lines_, i))
+    let p = rules.initial()
     let mut n = 0
-    let mut sigue = true
+    let mut follows = true
     for k in 1..ws.len() {
-        if sigue {
-            let m = libro.de_uci(p, reglas.en(ws, k))
-            if m < 0 or not reglas.hacer(p, m) {
-                sigue = false
+        if follows {
+            let m = book.from_uci(p, rules.en(ws, k))
+            if m < 0 or not rules.make(p, m) {
+                follows = false
             } else {
                 n = n + 1
             }
         }
     }
-    return [n, ws.len() - 1, lineas.len()]
+    return [n, ws.len() - 1, lines_.len()]
 }
 
 # La jugada del repertorio para quien mueve en p (que es SCAR), o 0. libros:
-# [blancas, negras] de libro_de.
-fn consultar(blancas: libro.Libro, negras: libro.Libro, p: reglas.Posicion) -> libro.Consulta {
-    if p.turno == 0 {
-        return libro.consultar(blancas, p, 2)
+# [blancas, negras] de book_of.
+fn query(white: book.Book, black: book.Book, p: rules.Position) -> book.Query {
+    if p.turn == 0 {
+        return book.query(white, p, 2)
     }
-    return libro.consultar(negras, p, 2)
+    return book.query(black, p, 2)
 }
