@@ -12,69 +12,6 @@ use "text"
 
 fn VERSION() -> str { return "0.1.1-alfa" }
 fn NAME() -> str { return "Scar Mrk" }
-# the net the engine uses if it is not told another (net= or NNUEFile): the own
-# published net, made only with games and evaluations of SCAR
-fn DEFAULT_NET() -> str { return "scar_mrk.pesos" }
-
-fn _exists(path_: str) -> bool {
-    match file_open(path_, "r") {
-        Ok(f) => {
-            f.close()
-            return true
-        }
-        Err(e) => { return false }
-    }
-}
-
-# folder of the executable, from /proc/self/cmdline ("" if unknown)
-fn _executable_folder() -> str {
-    let mut path_ = ""
-    match file_open("/proc/self/cmdline", "r") {
-        Ok(f) => {
-            match f.read_u8(4096) {
-                Ok(b) => {
-                    let mut k = 0
-                    while k < b.len() and b[k] != to_u8(0) {
-                        path_ = path_ + chr(to_i32(b[k]))
-                        k = k + 1
-                    }
-                }
-                Err(e) => {}
-            }
-            f.close()
-        }
-        Err(e) => {}
-    }
-    let mut last_ = -1
-    for i in 0..len(path_) {
-        if text.substr(path_, i, i + 1) == "/" {
-            last_ = i
-        }
-    }
-    if last_ < 0 {
-        return ""
-    }
-    if last_ == 0 {
-        return "/"
-    }
-    return text.substr(path_, 0, last_)
-}
-
-# the default net: in the current folder or, if it is not there, next to the executable
-fn _default_net() -> str {
-    if _exists(DEFAULT_NET()) {
-        return DEFAULT_NET()
-    }
-    let c = _executable_folder()
-    if len(c) > 0 {
-        let r = (if c == "/" { c } else { c + "/" }) + DEFAULT_NET()
-        if _exists(r) {
-            return r
-        }
-    }
-    return DEFAULT_NET()
-}
-
 # the options and arguments had Spanish names up to 0.1.1: they are still accepted,
 # so that a bot or a script configured with them keeps working
 fn _current_name(name: str) -> str {
@@ -385,7 +322,7 @@ fn main() {
     # book of the base: off by default (UseBook)
     let mut use_book = false
     # the repertoire: on by default
-    let mut nnue_path = "" + _default_net()
+    let mut nnue_path = "" + nnue.playing_path()
     let mut use_rep = true
     let mut margin_ms: i64 = 0
     let mut folder = "base"
@@ -432,14 +369,14 @@ fn main() {
                                 output.send("option name Base type string default base")
                                 output.send("option name Threads type spin default 1 min 1 max " + to_str(search.MAX_THREADS()))
                                 output.send("option name Hash type spin default 16 min 1 max 16384")
-                                output.send("option name NNUEFile type string default " + DEFAULT_NET())
+                                output.send("option name NNUEFile type string default " + nnue.PLAYING_NET())
                                 output.send("option name Move Overhead type spin default 0 min 0 max 5000")
                                 output.send("option name Ponder type check default false")
                                 output.send("option name Parameters type string default ")
                                 output.send("option name SyzygyPath type string default <empty>")
                                 output.send("option name Settings type spin default " + to_str(search.SETTINGS()) + " min 0 max 16777215")
                                 # warn if the net is missing (without it, it plays with the hand-made evaluation)
-                                if nnue_path != "none" and not _exists(nnue_path) {
+                                if nnue_path != "none" and not nnue.exists(nnue_path) {
                                     output.send("info string the net " + nnue_path + " is not there: playing with the hand-made evaluation")
                                 }
                                 output.send("uciok")

@@ -12,7 +12,70 @@ fn SCALE() -> i32 { return 400 }
 fn INPUTS() -> i32 { return 768 }
 # king buckets of the new nets (see rules.nn_bucket); the old ones: 1
 fn BUCKETS() -> i32 { return 4 }
+# the net being trained (train nnue)
 fn PATH() -> str { return "nnue.pesos" }
+# the net the engine plays with (scar_uci and the window) if it is not told another (net= or NNUEFile): the own
+# published net, made only with games and evaluations of SCAR
+fn PLAYING_NET() -> str { return "scar_mrk.pesos" }
+
+fn exists(path_: str) -> bool {
+    match file_open(path_, "r") {
+        Ok(f) => {
+            f.close()
+            return true
+        }
+        Err(e) => { return false }
+    }
+}
+
+# folder of the executable, from /proc/self/cmdline ("" if unknown)
+fn _executable_folder() -> str {
+    let mut path_ = ""
+    match file_open("/proc/self/cmdline", "r") {
+        Ok(f) => {
+            match f.read_u8(4096) {
+                Ok(b) => {
+                    let mut k = 0
+                    while k < b.len() and b[k] != to_u8(0) {
+                        path_ = path_ + chr(to_i32(b[k]))
+                        k = k + 1
+                    }
+                }
+                Err(e) => {}
+            }
+            f.close()
+        }
+        Err(e) => {}
+    }
+    let mut last_ = -1
+    for i in 0..len(path_) {
+        if text.substr(path_, i, i + 1) == "/" {
+            last_ = i
+        }
+    }
+    if last_ < 0 {
+        return ""
+    }
+    if last_ == 0 {
+        return "/"
+    }
+    return text.substr(path_, 0, last_)
+}
+
+# the default net: in the current folder or, if it is not there, next to the executable
+fn playing_path() -> str {
+    if exists(PLAYING_NET()) {
+        return PLAYING_NET()
+    }
+    let c = _executable_folder()
+    if len(c) > 0 {
+        let r = (if c == "/" { c } else { c + "/" }) + PLAYING_NET()
+        if exists(r) {
+            return r
+        }
+    }
+    return PLAYING_NET()
+}
 
 struct Net {
     h: i32
