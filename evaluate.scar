@@ -1,6 +1,6 @@
-# Evaluación en centipeones, desde el bando que mueve: a mano (pieza y casilla),
-# afinada (rasgos con pesos de medio juego y final), con la red de corrección
-# (tanh(by_hand / 400 + corrección)) o con la NNUE (nnue.scar).
+# Evaluation in centipawns, from the side to move: by hand (piece and square),
+# tuned (features with middlegame and endgame weights), with the correction net
+# (tanh(by_hand / 400 + correction)) or with the NNUE (nnue.scar).
 use "rules"
 use "text"
 use "endgames"
@@ -8,7 +8,7 @@ use "nnue"
 
 fn BY_HAND() -> i32 { return 0 }
 fn WITH_NET() -> i32 { return 1 }
-# la evaluación afinada (más abajo), con los pesos de evaluacion.pesos
+# the tuned evaluation (further below), with the weights of evaluacion.pesos
 fn TUNED() -> i32 { return 2 }
 
 fn INPUTS() -> i32 { return 768 }
@@ -23,15 +23,15 @@ fn piece_value(t: i32) -> i32 {
     return 0
 }
 
-# La red: lo que la búsqueda necesita para evaluar. w1 está guardada por
-# entrada (la columna de cada pieza-casilla seguida), que es como se suma.
-struct Red {
+# The net: what the search needs to evaluate. w1 is stored by
+# input (the column of each piece-square in a row), which is how it is added.
+struct Net {
     hidden: i32
     w1: Vec<f32>
     b1: Vec<f32>
     w2: Vec<f32>
     b2: f32
-    # una fila de trabajo, para no armarla en cada evaluación
+    # a work row, so that it is not built at each evaluation
     h: Vec<f32>
 }
 
@@ -39,36 +39,36 @@ struct Evaluator {
     mode: i32
     draws: Vec<i32>
     king_endgame: Vec<i32>
-    red: Red
+    net: Net
     has_net: bool
-    # la evaluación afinada (ver más abajo): si está prendida y sus pesos
+    # the tuned evaluation (see further below): whether it is on, and its weights
     new: bool
     weights: Vec<i32>
-    # rey y peón contra rey (finales.scar)
+    # king and pawn against king (endgames.scar)
     kpk: Vec<i32>
-    # fila de trabajo de la evaluación afinada (features_at)
+    # work row of the tuned evaluation (features_at)
     z: Vec<i32>
-    # qué pesos tiene (cambia si se cargan otros): ver preparar
+    # which weights it has (changes if others are loaded): see prepare
     view: i32
-    # caché de la estructura de peones (pasados, aislados, doblados)
+    # cache of the pawn structure (passed, isolated, doubled)
     pk: Vec<u64>
     pmg: Vec<i32>
     peg: Vec<i32>
-    # la red NNUE (nnue.pesos, si está) y si se usa (buscar: ajuste 32768)
-    nn: nnue.Red
+    # the NNUE net (nnue.pesos, if it is there) and whether it is used (search: setting 32768)
+    nn: nnue.Net
     has_nn: bool
     nn_path: str
     use_nn: bool
-    # el factor de escala en finales (ajuste 1048576)
+    # the scale factor in endgames (setting 1048576)
     scale_by: bool
 }
 
-fn empty_net() -> Red {
-    return Red { hidden: 0, w1: vec_new(), b1: vec_new(), w2: vec_new(), b2: 0.0, h: vec_new() }
+fn empty_net() -> Net {
+    return Net { hidden: 0, w1: vec_new(), b1: vec_new(), w2: vec_new(), b2: 0.0, h: vec_new() }
 }
 
 fn evaluator() -> Evaluator {
-    let e = Evaluator { mode: BY_HAND(), draws: _draws(), king_endgame: _king_endgame(), red: empty_net(), has_net: false,
+    let e = Evaluator { mode: BY_HAND(), draws: _draws(), king_endgame: _king_endgame(), net: empty_net(), has_net: false,
                         new: false, weights: vec_new(), kpk: endgames.kpk(), z: job(),
                         view: 1 + to_i32(rand() * 1000000000.0), pk: vec_new(PAWNS()), pmg: vec_new(PAWNS()), peg: vec_new(PAWNS()),
                         nn: nnue.empty(), has_nn: false, nn_path: "" + nnue.PATH(), use_nn: false, scale_by: false }
@@ -85,13 +85,13 @@ fn evaluator() -> Evaluator {
     return e
 }
 
-# ---- a mano -------------------------------------------------------------------------
+# ---- by hand -------------------------------------------------------------------------
 
-# 6 tablas de 64, una por tipo de pieza, vistas desde las blancas con la fila 8
-# arriba (como se escriben en un libro)
+# 6 tables of 64, one per kind of piece, seen from White with rank 8
+# at the top (as they are written in a book)
 fn _draws() -> Vec<i32> {
     let mut t: Vec<i32> = vec_new(384)
-    let peon = [0, 0, 0, 0, 0, 0, 0, 0,
+    let pawn = [0, 0, 0, 0, 0, 0, 0, 0,
                 50, 50, 50, 50, 50, 50, 50, 50,
                 10, 10, 20, 30, 30, 20, 10, 10,
                 5, 5, 10, 25, 25, 10, 5, 5,
@@ -99,7 +99,7 @@ fn _draws() -> Vec<i32> {
                 5, -5, -10, 0, 0, -10, -5, 5,
                 5, 10, 10, -20, -20, 10, 10, 5,
                 0, 0, 0, 0, 0, 0, 0, 0]
-    let caballo = [-50, -40, -30, -30, -30, -30, -40, -50,
+    let knight = [-50, -40, -30, -30, -30, -30, -40, -50,
                    -40, -20, 0, 0, 0, 0, -20, -40,
                    -30, 0, 10, 15, 15, 10, 0, -30,
                    -30, 5, 15, 20, 20, 15, 5, -30,
@@ -123,7 +123,7 @@ fn _draws() -> Vec<i32> {
                  -5, 0, 0, 0, 0, 0, 0, -5,
                  -5, 0, 0, 0, 0, 0, 0, -5,
                  0, 0, 0, 5, 5, 0, 0, 0]
-    let dama = [-20, -10, -10, -5, -5, -10, -10, -20,
+    let queen = [-20, -10, -10, -5, -5, -10, -10, -20,
                 -10, 0, 0, 0, 0, 0, 0, -10,
                 -10, 0, 5, 5, 5, 5, 0, -10,
                 -5, 0, 5, 5, 5, 5, 0, -5,
@@ -139,11 +139,11 @@ fn _draws() -> Vec<i32> {
                -10, -20, -20, -20, -20, -20, -20, -10,
                20, 20, 0, 0, 0, 0, 20, 20,
                20, 30, 10, 0, 0, 10, 30, 20]
-    for i in 0..64 { t.push(peon[i]) }
-    for i in 0..64 { t.push(caballo[i]) }
+    for i in 0..64 { t.push(pawn[i]) }
+    for i in 0..64 { t.push(knight[i]) }
     for i in 0..64 { t.push(bishop[i]) }
     for i in 0..64 { t.push(tower[i]) }
-    for i in 0..64 { t.push(dama[i]) }
+    for i in 0..64 { t.push(queen[i]) }
     for i in 0..64 { t.push(king[i]) }
     return t
 }
@@ -159,7 +159,7 @@ fn _king_endgame() -> Vec<i32> {
             -50, -30, -30, -30, -30, -30, -30, -50]
 }
 
-# el lugar en una tabla de libro (fila 8 arriba) de la casilla c, para un bando
+# the place in a book table (rank 8 at the top) of square c, for one side
 fn _place(c: i32, col: i32) -> i32 {
     let f = rules.row_of(c)
     let x = rules.column_of(c)
@@ -174,7 +174,7 @@ fn by_hand(p: rules.Position, e: Evaluator) -> i32 {
     let mut king_mg = [0, 0]
     let mut king_eg = [0, 0]
     let mut bishops = [0, 0]
-    # fase: 24 con todas las piezas, 0 sin piezas mayores ni menores
+    # phase: 24 with all the pieces, 0 without major or minor pieces
     let mut phase = 0
     for i in 0..64 {
         let c = rules.de64(i)
@@ -206,20 +206,20 @@ fn by_hand(p: rules.Position, e: Evaluator) -> i32 {
     return if p.turn == 0 { v } else { -v }
 }
 
-# ---- la red ---------------------------------------------------------------------------
+# ---- the net ---------------------------------------------------------------------------
 
-# entrada de la red de una pieza en una casilla, vista desde `yo`
-fn input(pz: i32, c: i32, yo: i32) -> i32 {
+# net input of a piece on a square, seen from `own`
+fn input(pz: i32, c: i32, me: i32) -> i32 {
     let mut i = rules.a64(c)
     let mut col = rules.color(pz)
-    if yo == 1 {
+    if me == 1 {
         i = i ^ 56
         col = 1 - col
     }
     return (col * 6 + rules.kind(pz) - 1) * 64 + i
 }
 
-# las entradas encendidas de la posición, vista por el bando que mueve
+# the inputs that are on in the position, seen by the side to move
 fn inputs(p: rules.Position) -> Vec<i32> {
     let mut r: Vec<i32> = vec_new(32)
     for i in 0..64 {
@@ -238,8 +238,8 @@ fn _tanh(x: f32) -> f32 {
     return to_f32((e - 1.0) / (e + 1.0))
 }
 
-# la corrección de la red (escala de -1 a 1, antes del tanh)
-fn net_correction(p: rules.Position, r: Red) -> f32 {
+# the correction of the net (scale from -1 to 1, before the tanh)
+fn net_correction(p: rules.Position, r: Net) -> f32 {
     let n = r.hidden
     for j in 0..n {
         r.h[j] = r.b1[j]
@@ -260,8 +260,8 @@ fn net_correction(p: rules.Position, r: Red) -> f32 {
     return o
 }
 
-# de la escala de la red (-1 a 1) a centipeones, y de vuelta: 0.5 es unos 220
-# (hasta unos 2400 centipeones; más allá ya da lo mismo)
+# from the scale of the net (-1 to 1) to centipawns, and back: 0.5 is about 220
+# (up to about 2400 centipawns; beyond that it makes no difference)
 fn to_centipawns(o: f32) -> i32 {
     let x = max(-0.99999, min(0.99999, to_f64(o)))
     return to_i32(400.0 * 0.5 * ln((1.0 + x) / (1.0 - x)))
@@ -271,19 +271,19 @@ fn from_centipawns(v: i32) -> f32 {
     return _tanh(to_f32(v) / 400.0)
 }
 
-# ¿el bando `col` no puede dar mate aunque tenga más material? Sin peones y con
-# a lo más una pieza menor, o con solo dos caballos.
+# is side `col` unable to mate even with more material? Without pawns and with
+# at most one minor piece, or with only two knights.
 fn cannot_win(p: rules.Position, col: i32) -> bool {
     let mut pawns = 0
     let mut smaller = 0
-    let mut caballos = 0
+    let mut knights = 0
     let mut greater = 0
     for i in 0..64 {
         let pz = p.t[rules.de64(i)]
         if pz != 0 and rules.color(pz) == col {
             let t = rules.kind(pz)
             if t == 1 { pawns = pawns + 1 }
-            if t == 2 { smaller = smaller + 1 caballos = caballos + 1 }
+            if t == 2 { smaller = smaller + 1 knights = knights + 1 }
             if t == 3 { smaller = smaller + 1 }
             if t == 4 or t == 5 { greater = greater + 1 }
         }
@@ -291,14 +291,14 @@ fn cannot_win(p: rules.Position, col: i32) -> bool {
     if pawns > 0 or greater > 0 {
         return false
     }
-    return smaller <= 1 or (smaller == 2 and caballos == 2)
+    return smaller <= 1 or (smaller == 2 and knights == 2)
 }
 
-# finales sin material para dar mate: no hay ventaja
-# ---- factor de escala en finales ----
-# La valoración se multiplica por escala / 64: alfiles de distinto color 26;
-# sin peones y con menos de una torre de ventaja 12; peones en un flanco, sin
-# pasados y con a lo más uno de ventaja 40.
+# endgames without mating material: there is no advantage
+# ---- scale factor in endgames ----
+# The evaluation is multiplied by scale / 64: opposite-coloured bishops 26;
+# without pawns and with less than a rook ahead 12; pawns on one wing, without
+# passed ones and with at most one ahead 40.
 
 fn _mat(p: rules.Position, c: i32) -> i32 {
     let b = c * 8
@@ -332,7 +332,7 @@ fn scale(p: rules.Position, strong: i32) -> i32 {
     let pd = p.bb[weak * 8 + 1]
     let nps = count_ones(ps)
     let npd = count_ones(pd)
-    # alfiles de distinto color, sin más piezas
+    # opposite-coloured bishops, with no other pieces
     if ms == 330 and md == 330 and count_ones(p.bb[strong * 8 + 3]) == 1 and count_ones(p.bb[weak * 8 + 3]) == 1 {
         let a = trailing_zeros(p.bb[strong * 8 + 3])
         let b = trailing_zeros(p.bb[weak * 8 + 3])
@@ -340,11 +340,11 @@ fn scale(p: rules.Position, strong: i32) -> i32 {
             return 26
         }
     }
-    # sin peones y sin una torre de ventaja
+    # without pawns and without a rook ahead
     if nps == 0 and ms - md < 500 {
         return 12
     }
-    # todos los peones en un flanco, uno de ventaja como mucho, sin pasados
+    # all the pawns on one wing, at most one ahead, without passed ones
     if nps > 0 and ms == md and nps - npd <= 1 {
         let everyone = ps | pd
         let left = to_u64(1085102592571150095)
@@ -373,10 +373,10 @@ fn _scale(p: rules.Position, e: Evaluator, v: i32) -> i32 {
     return v * scale(p, strong) / 64
 }
 
-# ---- carrera de peones (regla del cuadrado) ----
-# Solo reyes y peones: jugadas que le faltan al peón imparable más rápido de c
-# para coronar (contando el turno), o 99.
-fn _imparable(p: rules.Position, c: i32) -> i32 {
+# ---- pawn race (rule of the square) ----
+# Only kings and pawns: moves that the fastest unstoppable pawn of c needs
+# to promote (counting the turn), or 99.
+fn _unstoppable(p: rules.Position, c: i32) -> i32 {
     let rival = trailing_zeros(p.bb[(1 - c) * 8 + 6])
     let kf = rival & 7
     let kr = rival >> 3
@@ -392,7 +392,7 @@ fn _imparable(p: rules.Position, c: i32) -> i32 {
             let mut dp = if c == 0 { 7 - r } else { r }
             if (c == 0 and r == 1) or (c == 1 and r == 6) { dp = dp - 1 }
             let cr = if c == 0 { 7 } else { 0 }
-            # su propio rey adelante en la columna lo frena una jugada
+            # its own king ahead on the file slows it down by one move
             let pf = own_king & 7
             let pr = own_king >> 3
             if pf == f and ((c == 0 and pr > r) or (c == 1 and pr < r)) { dp = dp + 1 }
@@ -413,8 +413,8 @@ fn _race(p: rules.Position, v: i32) -> i32 {
     if piece_art != to_u64(0) or (p.bb[1] | p.bb[9]) == to_u64(0) {
         return v
     }
-    let a = _imparable(p, p.turn)
-    let b = _imparable(p, 1 - p.turn)
+    let a = _unstoppable(p, p.turn)
+    let b = _unstoppable(p, 1 - p.turn)
     if a < 99 and a + 1 < b {
         return v + 700 - a * 20
     }
@@ -425,7 +425,7 @@ fn _race(p: rules.Position, v: i32) -> i32 {
 }
 
 fn _endings(p: rules.Position, v: i32) -> i32 {
-    # v desde quien mueve
+    # v from the side to move
     if v > 0 and cannot_win(p, p.turn) {
         return v / 16
     }
@@ -435,8 +435,8 @@ fn _endings(p: rules.Position, v: i32) -> i32 {
     return v
 }
 
-# prender o apagar la red NNUE (la primera vez que se prende, se lee nnue.pesos)
-# usar otro archivo de red (se lee enseguida; si no está, no hay red)
+# turn the NNUE net on or off (the first time it is turned on, nnue.pesos is read)
+# use another net file (it is read right away; if it is not there, there is no net)
 fn set_nnue_net(e: Evaluator, path_: str) {
     e.nn_path = "" + path_
     e.has_nn = false
@@ -449,9 +449,9 @@ fn set_nnue_net(e: Evaluator, path_: str) {
     }
 }
 
-fn use_nnue(e: Evaluator, si: bool) {
-    e.use_nn = si
-    if si and not e.has_nn {
+fn use_nnue(e: Evaluator, on: bool) {
+    e.use_nn = on
+    if on and not e.has_nn {
         match nnue.load(e.nn_path) {
             Ok(r) => {
                 e.nn = r
@@ -462,8 +462,8 @@ fn use_nnue(e: Evaluator, si: bool) {
     }
 }
 
-# Rey solo contra material de mate: llevarlo al borde y acercar el propio rey.
-# 0 si no es el caso. Desde quien mueve.
+# Lone king against mating material: take it to the edge and bring the own king near.
+# 0 if it is not the case. From the side to move.
 fn _lone_king(p: rules.Position) -> i32 {
     for f in 0..2 {
         let d = 1 - f
@@ -477,10 +477,10 @@ fn _lone_king(p: rules.Position) -> i32 {
                 let rf = trailing_zeros(p.bb[f * 8 + 6])
                 let fd = rd & 7
                 let cd = rd >> 3
-                # lejos del centro (0..6) y cerca del rey propio (0..14)
+                # far from the centre (0..6) and near the own king (0..14)
                 let edge = max(3 - fd, fd - 4) + max(3 - cd, cd - 4)
                 let near = 14 - (abs((rf & 7) - fd) + abs((rf >> 3) - cd))
-                # un poco de material, para no regalar piezas sin dejar de buscar el mate
+                # a bit of material, so as not to give pieces away while still looking for the mate
                 let pe = count_ones(p.bb[f * 8 + 1])
                 let mat = min(300, 60 * q + 30 * t + 15 * (a + c) + 3 * pe)
                 let v = 4000 + 40 * edge + 15 * near + mat
@@ -497,8 +497,8 @@ fn evaluate(p: rules.Position, e: Evaluator) -> i32 {
     if rs != 0 {
         return rs
     }
-    # rey solo contra solo peones: nunca vale tanto como tener ya una dama (si
-    # no, regala la dama porque "igual corona otro peón")
+    # lone king against only pawns: never worth as much as already having a queen (if
+    # not, it gives the queen away because "another pawn promotes anyway")
     if only {
         return max(-3000, min(3000, _evaluate_base(p, e)))
     }
@@ -508,13 +508,13 @@ fn evaluate(p: rules.Position, e: Evaluator) -> i32 {
 fn _evaluate_base(p: rules.Position, e: Evaluator) -> i32 {
     if e.use_nn and e.has_nn {
         let v = _race(p, nnue.value(p, e.nn))
-        # con poco material, lo que se sabe de memoria: que no se puede ganar
+        # with little material, what is known by heart: that it cannot be won
         if count_ones(p.bb[0] | p.bb[8]) <= 6 {
             return _endings(p, _scale(p, e, v))
         }
         return _scale(p, e, v)
     }
-    # la afinada ya sabe de finales (y lo calcula sin recorrer el tablero otra vez)
+    # the tuned one already knows endgames (and computes it without walking the board again)
     if (e.mode == TUNED() or (e.new and e.mode == BY_HAND())) {
         return _scale(p, e, _race(p, fast(p, e)))
     }
@@ -529,13 +529,13 @@ fn _evaluate(p: rules.Position, e: Evaluator) -> i32 {
     if e.mode == BY_HAND() or not e.has_net {
         return base
     }
-    return to_centipawns(_tanh(to_f32(base) / 400.0 + net_correction(p, e.red)))
+    return to_centipawns(_tanh(to_f32(base) / 400.0 + net_correction(p, e.net)))
 }
 
-# ---- guardar y cargar la red de corrección ----
-# Texto: "red-ajedrez <ocultas>" y un número por línea: w1, b1, w2, b2.
+# ---- saving and loading the correction net ----
+# Text: "red-ajedrez <hidden>" and one number per line: w1, b1, w2, b2.
 
-fn save_net(r: Red, path_: str) -> Result<i32> {
+fn save_net(r: Net, path_: str) -> Result<i32> {
     let f = file_open(path_, "w")?
     f.write("red-ajedrez " + to_str(r.hidden) + "\n")?
     let parts: Vec<str> = vec_new()
@@ -549,44 +549,44 @@ fn save_net(r: Red, path_: str) -> Result<i32> {
     return Ok(n)
 }
 
-fn load_net(path_: str) -> Result<Red> {
+fn load_net(path_: str) -> Result<Net> {
     let f = file_open(path_, "r")?
     let whole = f.read_all()?
     f.close()
     let lines_ = text.lines(whole)
-    let head = text.split_whitespace(rules.en(lines_, 0))
-    if rules.en(head, 0) != "red-ajedrez" {
-        return Err(path_ + " no es una red de ajedrez")
+    let head = text.split_whitespace(rules.item(lines_, 0))
+    if rules.item(head, 0) != "red-ajedrez" {
+        return Err(path_ + " is not a chess net")
     }
-    let n = int(rules.en(head, 1))?
+    let n = int(rules.item(head, 1))?
     let total = INPUTS() * n + n + n + 1
     if lines_.len() < total + 1 {
-        return Err(path_ + ": le faltan números")
+        return Err(path_ + ": numbers are missing")
     }
-    let r = Red { hidden: n, w1: vec_new(INPUTS() * n), b1: vec_new(n), w2: vec_new(n), b2: 0.0, h: vec_new(n) }
+    let r = Net { hidden: n, w1: vec_new(INPUTS() * n), b1: vec_new(n), w2: vec_new(n), b2: 0.0, h: vec_new(n) }
     let mut k = 1
     for i in 0..INPUTS() * n {
-        r.w1.push(to_f32(text.parse_f64(rules.en(lines_, k))?))
+        r.w1.push(to_f32(text.parse_f64(rules.item(lines_, k))?))
         k = k + 1
     }
     for i in 0..n {
-        r.b1.push(to_f32(text.parse_f64(rules.en(lines_, k))?))
+        r.b1.push(to_f32(text.parse_f64(rules.item(lines_, k))?))
         k = k + 1
     }
     for i in 0..n {
-        r.w2.push(to_f32(text.parse_f64(rules.en(lines_, k))?))
+        r.w2.push(to_f32(text.parse_f64(rules.item(lines_, k))?))
         k = k + 1
     }
-    r.b2 = to_f32(text.parse_f64(rules.en(lines_, k))?)
+    r.b2 = to_f32(text.parse_f64(rules.item(lines_, k))?)
     for i in 0..n {
         r.h.push(0.0)
     }
     return Ok(r)
 }
 
-# copia de una red (para mandarla a otra región)
-fn copy_net(r: Red) -> Red {
-    let q = Red { hidden: r.hidden, w1: vec_new(r.w1.len()), b1: vec_new(r.hidden), w2: vec_new(r.hidden), b2: r.b2, h: vec_new(r.hidden) }
+# a copy of a net (to send it to another region)
+fn copy_net(r: Net) -> Net {
+    let q = Net { hidden: r.hidden, w1: vec_new(r.w1.len()), b1: vec_new(r.hidden), w2: vec_new(r.hidden), b2: r.b2, h: vec_new(r.hidden) }
     for i in 0..r.w1.len() { q.w1.push(r.w1[i]) }
     for i in 0..r.hidden {
         q.b1.push(r.b1[i])
@@ -596,23 +596,23 @@ fn copy_net(r: Red) -> Red {
     return q
 }
 
-fn set_net(e: Evaluator, r: Red) {
-    e.red = r
+fn set_net(e: Evaluator, r: Net) {
+    e.net = r
     e.has_net = true
 }
 
-# ---- evaluación afinada ----
-# Suma de rasgos con un peso de medio juego y otro de final, mezclados por fase
-# (24 con todas las piezas, 0 sin piezas). Rasgos:
-#   0..383   pieza en casilla (con su valor), 6 x 64, desde su bando
-#   384..391 peón pasado por fila
-#   392 aislado, 393 doblado, 394 pareja de alfiles, 395 torre en columna
-#   abierta, 396 semiabierta, 397..400 movilidad (C, A, T, D), 401 escudo
-#   del rey, 402 turno
-# pesos[k]: medio juego; pesos[k + RASGOS()]: final. afinar.scar los ajusta
-# (Texel) y quedan en evaluacion.pesos.
+# ---- tuned evaluation ----
+# A sum of features with one middlegame and one endgame weight, mixed by phase
+# (24 with all the pieces, 0 without pieces). Features:
+#   0..383   piece on square (with its value), 6 x 64, from its side
+#   384..391 passed pawn by rank
+#   392 isolated, 393 doubled, 394 bishop pair, 395 rook on an open
+#   file, 396 half-open, 397..400 mobility (N, B, R, Q), 401 king's
+#   shield, 402 turn
+# weights[k]: middlegame; weights[k + FEATURES()]: endgame. tune.scar adjusts them
+# (Texel) and they stay in evaluacion.pesos.
 
-fn TRAITS() -> i32 { return 403 }
+fn FEATURES() -> i32 { return 403 }
 fn WEIGHTS() -> str { return "evaluacion.pesos" }
 fn R_PASSED() -> i32 { return 384 }
 fn R_ISOLATED() -> i32 { return 392 }
@@ -625,7 +625,7 @@ fn R_SHIELD() -> i32 { return 401 }
 fn R_TURN() -> i32 { return 402 }
 
 fn factory_weights(e: Evaluator) -> Vec<i32> {
-    let n = TRAITS()
+    let n = FEATURES()
     let w: Vec<i32> = vec_new(2 * n)
     for i in 0..2 * n {
         w.push(0)
@@ -671,7 +671,7 @@ fn factory_weights(e: Evaluator) -> Vec<i32> {
     return w
 }
 
-fn _mov_caballo(i: i32) -> i32 {
+fn _knight_step(i: i32) -> i32 {
     if i == 0 { return 33 }
     if i == 1 { return 31 }
     if i == 2 { return 18 }
@@ -682,7 +682,7 @@ fn _mov_caballo(i: i32) -> i32 {
     return -14
 }
 
-fn _mov_dir(i: i32) -> i32 {
+fn _slide_step(i: i32) -> i32 {
     if i == 0 { return 17 }
     if i == 1 { return 15 }
     if i == 2 { return -17 }
@@ -693,12 +693,12 @@ fn _mov_dir(i: i32) -> i32 {
     return -1
 }
 
-# a cuántas casillas llega la pieza de c (vacías o con una pieza rival)
+# how many squares the piece on c reaches (empty or with a rival piece)
 fn _mobility(p: rules.Position, c: i32, t: i32, col: i32) -> i32 {
     let mut n = 0
     if t == 2 {
         for i in 0..8 {
-            let d = c + _mov_caballo(i)
+            let d = c + _knight_step(i)
             if (d & 0x88) == 0 {
                 let q = p.t[d]
                 if q == 0 or rules.color(q) != col { n = n + 1 }
@@ -707,9 +707,9 @@ fn _mobility(p: rules.Position, c: i32, t: i32, col: i32) -> i32 {
         return n
     }
     let start_at = if t == 4 { 4 } else { 0 }
-    let up_to = if t == 3 { 4 } else { 8 }
-    for i in start_at..up_to {
-        let step = _mov_dir(i)
+    let directions = if t == 3 { 4 } else { 8 }
+    for i in start_at..directions {
+        let step = _slide_step(i)
         let mut d = c + step
         let mut follows = true
         while follows and (d & 0x88) == 0 {
@@ -726,16 +726,16 @@ fn _mobility(p: rules.Position, c: i32, t: i32, col: i32) -> i32 {
     return n
 }
 
-# rasgos de la posición desde las blancas: [medio juego, final, fase]; con
-# `note`, deja cada rasgo y su cuenta en idx/cuenta
+# features of the position from White: [middlegame, endgame, phase]; with
+# `note`, it leaves each feature and its count in idx/count
 fn features(p: rules.Position, w: Vec<i32>, note: bool, idx: Vec<i32>, count: Vec<i32>) -> Vec<i32> {
     let z = job()
     features_at(p, w, note, idx, count, z)
     return [z[0], z[1], z[2], z[3], z[4], z[5], z[6], z[7]]
 }
 
-# z: fila de trabajo reutilizada; el resultado queda en z[0..8]: mg, eg, fase,
-# blancas pueden ganar, negras pueden ganar, piezas b, piezas n, peones
+# z: reusable work row; the result is left in z[0..8]: mg, eg, phase,
+# White can win, Black can win, white pieces, black pieces, pawns
 fn job() -> Vec<i32> {
     let z: Vec<i32> = vec_new(58)
     for i in 0..58 { z.push(0) }
@@ -743,14 +743,14 @@ fn job() -> Vec<i32> {
 }
 
 fn features_at(p: rules.Position, w: Vec<i32>, note: bool, idx: Vec<i32>, count: Vec<i32>, z: Vec<i32>) {
-    let n = TRAITS()
+    let n = FEATURES()
     let mut mg = 0
     let mut eg = 0
     let mut phase = 0
-    # peones por columna: cuántos, y la fila más adelantada / más atrasada
-    # la fila más alta con un peón negro en cada columna (para los blancos
-    # pasados) y la más baja con un peón blanco (para los negros pasados)
-    # cuántas piezas de cada tipo tiene cada bando (para los finales)
+    # pawns per file: how many, and the most advanced / most backward rank
+    # the highest rank with a black pawn on each file (for the white passed
+    # ones) and the lowest with a white pawn (for the black passed ones)
+    # how many pieces of each kind each side has (for the endgames)
     for i in 8..58 { z[i] = 0 }
     for i in 0..8 { z[24 + i] = -1 z[32 + i] = 8 }
     let mut pawns = p.bb[1] | p.bb[9]
@@ -781,7 +781,7 @@ fn features_at(p: rules.Position, w: Vec<i32>, note: bool, idx: Vec<i32>, count:
             let s = if col == 0 { 1 } else { -1 }
             let f = rules.row_of(c)
             let x = rules.column_of(c)
-            # pieza en casilla
+            # piece on square
             let k = (t - 1) * 64 + (if col == 0 { (7 - f) * 8 + x } else { f * 8 + x })
             mg = mg + s * w[k]
             eg = eg + s * w[n + k]
@@ -791,7 +791,7 @@ fn features_at(p: rules.Position, w: Vec<i32>, note: bool, idx: Vec<i32>, count:
             if t == 5 { phase = phase + 4 }
             if t == 3 { z[40 + col] = z[40 + col] + 1 }
             if t == 1 {
-                # pasado: ningún peón rival delante en su columna ni en las vecinas
+                # passed: no rival pawn ahead on its file or on the neighbouring ones
                 let mut passed = true
                 let mut isolated = true
                 for dx in 0..3 {
@@ -821,8 +821,8 @@ fn features_at(p: rules.Position, w: Vec<i32>, note: bool, idx: Vec<i32>, count:
                 if note { idx.push(km) count.push(s * mv) }
                 if t == 4 {
                     let own_pieces = z[8 + col * 8 + x]
-                    let foreign = z[8 + (1 - col) * 8 + x]
-                    if own_pieces == 0 and foreign == 0 {
+                    let rival_pieces = z[8 + (1 - col) * 8 + x]
+                    if own_pieces == 0 and rival_pieces == 0 {
                         mg = mg + s * w[R_OPEN_FILE()]
                         eg = eg + s * w[n + R_OPEN_FILE()]
                         if note { idx.push(R_OPEN_FILE()) count.push(s) }
@@ -833,7 +833,7 @@ fn features_at(p: rules.Position, w: Vec<i32>, note: bool, idx: Vec<i32>, count:
                     }
                 }
             } else if t == 6 {
-                # escudo: peones propios en las tres casillas de delante
+                # shield: own pawns on the three squares ahead
                 let forward = if col == 0 { 16 } else { -16 }
                 let mut shield = 0
                 for dx in 0..3 {
@@ -850,7 +850,7 @@ fn features_at(p: rules.Position, w: Vec<i32>, note: bool, idx: Vec<i32>, count:
             }
         }
     }
-    # doblados: cada peón de más en una columna
+    # doubled: each extra pawn on a file
     for col in 0..2 {
         let s = if col == 0 { 1 } else { -1 }
         let mut d = 0
@@ -888,7 +888,7 @@ fn features_at(p: rules.Position, w: Vec<i32>, note: bool, idx: Vec<i32>, count:
     z[7] = z[42 + 1] + z[42 + 8]
 }
 
-# 1 si el bando col puede dar mate por material (ver cannot_win), 0 si no
+# 1 if side col has mating material (see cannot_win), 0 if not
 fn _wins(n: Vec<i32>, o: i32, col: i32) -> i32 {
     let b = o + col * 7
     if n[b + 1] > 0 or n[b + 4] > 0 or n[b + 5] > 0 {
@@ -901,7 +901,7 @@ fn _wins(n: Vec<i32>, o: i32, col: i32) -> i32 {
     return 1
 }
 
-# la cuenta completa (sin incremental ni caché), con los finales: para comparar
+# the complete count (neither incremental nor cached), with the endgames: to compare
 fn complete(p: rules.Position, e: Evaluator) -> i32 {
     return _tuned(p, e.weights, e.kpk, job())
 }
@@ -910,10 +910,10 @@ fn tuned(p: rules.Position, w: Vec<i32>) -> i32 {
     return _tuned(p, w, vec_new(), job())
 }
 
-# los finales que se saben de memoria (finales.scar); r de rasgos, v desde las blancas
+# the endgames known by heart (endgames.scar); r from features, v from White
 fn _special(p: rules.Position, r: Vec<i32>, v: i32, kpk: Vec<i32>) -> i32 {
     if r[5] + r[6] == 1 and r[7] == 1 and kpk.len() > 0 {
-        # rey y peón contra rey
+        # king and pawn against king
         for i in 0..64 {
             let pz = p.t[rules.de64(i)]
             if pz != 0 and rules.kind(pz) == 1 {
@@ -929,16 +929,16 @@ fn _special(p: rules.Position, r: Vec<i32>, v: i32, kpk: Vec<i32>) -> i32 {
 
 fn PAWNS() -> i32 { return 16384 }
 
-# cambiar los pesos de un evaluador (así las posiciones rearman su suma)
+# change the weights of an evaluator (so that the positions rebuild their sum)
 fn put_weights(e: Evaluator, w: Vec<i32>) {
     e.weights = w
     e.view = e.view + 1
     for i in 0..PAWNS() { e.pk[i] = 0 }
 }
 
-# arma en p la suma incremental de pieza-en-casilla con los pesos de e
+# builds in p the incremental sum of piece-on-square with the weights of e
 fn prepare(p: rules.Position, e: Evaluator) {
-    let n = TRAITS()
+    let n = FEATURES()
     if p.pst.len() == 0 {
         for i in 0..15 * 64 * 2 { p.pst.push(0) }
     }
@@ -971,9 +971,9 @@ fn prepare(p: rules.Position, e: Evaluator) {
 
 fn COLUMN() -> u64 { return 0x0101010101010101 }
 
-# pasados, aislados y doblados (solo dependen de los peones): a la caché
+# passed, isolated and doubled (they depend only on the pawns): to the cache
 fn _pawns(p: rules.Position, e: Evaluator, i: i32) {
-    let n = TRAITS()
+    let n = FEATURES()
     let mut mg = 0
     let mut eg = 0
     for col in 0..2 {
@@ -986,7 +986,7 @@ fn _pawns(p: rules.Position, e: Evaluator, i: i32) {
             x = x & (x - 1)
             let f = s >> 3
             let c = s & 7
-            # delante: filas más arriba (blancas) o más abajo (negras)
+            # ahead: higher ranks (White) or lower ones (Black)
             let ahead = if col == 0 { 0xFFFFFFFFFFFFFFFF << to_u64((f + 1) * 8) } else { (to_u64(1) << to_u64(f * 8)) - to_u64(1) }
             let mut neighbors: u64 = 0
             if c > 0 { neighbors = neighbors | (COLUMN() << to_u64(c - 1)) }
@@ -1016,11 +1016,11 @@ fn _pawns(p: rules.Position, e: Evaluator, i: i32) {
     e.peg[i] = eg
 }
 
-# evaluación afinada rápida: igual que features_at (lo revisa prueba_motor), con
-# pieza-casilla incremental, peones en caché y bitboards
+# fast tuned evaluation: the same as features_at (test_engine checks it), with
+# incremental piece-square, cached pawns and bitboards
 fn fast(p: rules.Position, e: Evaluator) -> i32 {
     if p.pst_show != e.view { prepare(p, e) }
-    let n = TRAITS()
+    let n = FEATURES()
     let mut mg = p.mg
     let mut eg = p.eg
     let wp = p.bb[1]
@@ -1060,7 +1060,7 @@ fn fast(p: rules.Position, e: Evaluator) -> i32 {
                 }
             }
         }
-        # escudo: peones propios en las tres casillas de delante del rey
+        # shield: own pawns on the three squares ahead of the king
         let r = trailing_zeros(p.bb[o + 6])
         if r < 64 {
             let f = (r >> 3) + (if col == 0 { 1 } else { -1 })
@@ -1071,10 +1071,10 @@ fn fast(p: rules.Position, e: Evaluator) -> i32 {
                     let cc = c + dx - 1
                     if cc >= 0 and cc < 8 { m = m | rules.bit(f * 8 + cc) }
                 }
-                let esc = count_ones(mine & m)
-                if esc > 0 {
-                    mg = mg + sg * esc * e.weights[R_SHIELD()]
-                    eg = eg + sg * esc * e.weights[n + R_SHIELD()]
+                let writer_task = count_ones(mine & m)
+                if writer_task > 0 {
+                    mg = mg + sg * writer_task * e.weights[R_SHIELD()]
+                    eg = eg + sg * writer_task * e.weights[n + R_SHIELD()]
                 }
             }
         }
@@ -1110,7 +1110,7 @@ fn _tuned(p: rules.Position, w: Vec<i32>, kpk: Vec<i32>, r: Vec<i32>) -> i32 {
     features_at(p, w, false, is_empty, is_empty, r)
     let mut v = (r[0] * r[2] + r[1] * (24 - r[2])) / 24
     if r[5] <= 3 or r[6] <= 3 { v = _special(p, r, v, kpk) }
-    # quien no puede dar mate no tiene ventaja (ver _endings)
+    # whoever cannot mate has no advantage (see _endings)
     if v > 0 and r[3] == 0 { v = v / 16 }
     if v < 0 and r[4] == 0 { v = v / 16 }
     return if p.turn == 0 { v } else { -v }
@@ -1119,7 +1119,7 @@ fn _tuned(p: rules.Position, w: Vec<i32>, kpk: Vec<i32>, r: Vec<i32>) -> i32 {
 fn save_weights(w: Vec<i32>, path_: str) -> Result<i32> {
     let f = file_open(path_, "w")?
     let parts: Vec<str> = vec_new()
-    parts.push("evaluacion-ajedrez " + to_str(TRAITS()))
+    parts.push("evaluacion-ajedrez " + to_str(FEATURES()))
     for i in 0..w.len() { parts.push(to_str(w[i])) }
     f.write(text.join(parts, "\n") + "\n")?
     f.close()
@@ -1131,13 +1131,13 @@ fn load_weights(path_: str) -> Result<Vec<i32>> {
     let whole = f.read_all()?
     f.close()
     let lines_ = text.lines(whole)
-    let head = text.split_whitespace(rules.en(lines_, 0))
-    if rules.en(head, 0) != "evaluacion-ajedrez" or rules.en(head, 1) != to_str(TRAITS()) {
-        return Err(path_ + " no son pesos de esta evaluación")
+    let head = text.split_whitespace(rules.item(lines_, 0))
+    if rules.item(head, 0) != "evaluacion-ajedrez" or rules.item(head, 1) != to_str(FEATURES()) {
+        return Err(path_ + " does not hold weights of this evaluation")
     }
-    let w: Vec<i32> = vec_new(2 * TRAITS())
-    for i in 0..2 * TRAITS() {
-        w.push(int(text.trim(rules.en(lines_, i + 1)))?)
+    let w: Vec<i32> = vec_new(2 * FEATURES())
+    for i in 0..2 * FEATURES() {
+        w.push(int(text.trim(rules.item(lines_, i + 1)))?)
     }
     return Ok(w)
 }

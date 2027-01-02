@@ -1,39 +1,39 @@
-# NNUE: 768 entradas por bando -> H x2 -> 1, en enteros (i16).
-# Cada bando tiene su acumulador; reglas._fix lo actualiza al mover.
-# Salida: b2 + w2 · crelu(propio) + w2' · crelu(rival), a centipeones con ESCALA.
+# NNUE: 768 inputs per side -> H x2 -> 1, in integers (i16).
+# Each side has its accumulator; rules._fix updates it when moving.
+# Output: b2 + w2 · crelu(own) + w2' · crelu(rival), to centipawns with SCALE.
 use "rules"
 use "text"
 
 fn QA() -> i32 { return 255 }
-# QB: escala de w2. Las redes nuevas usan 128 (más precisión en la salida);
-# las viejas guardadas con 64 se leen igual (el archivo dice cuál usa)
+# QB: scale of w2. New nets use 128 (more precision in the output);
+# the old ones, stored with 64, are read the same (the file says which one it uses)
 fn QB() -> i32 { return 128 }
 fn SCALE() -> i32 { return 400 }
 fn INPUTS() -> i32 { return 768 }
-# buckets por rey de las redes nuevas (ver reglas.nn_bucket); las viejas: 1
+# king buckets of the new nets (see rules.nn_bucket); the old ones: 1
 fn BUCKETS() -> i32 { return 4 }
 fn PATH() -> str { return "nnue.pesos" }
 
-struct Red {
+struct Net {
     h: i32
-    # w1[entrada * h + i], b1[i], w2[0..2h], b2
+    # w1[input * h + i], b1[i], w2[0..2h], b2
     w1: Vec<i16>
     b1: Vec<i16>
     w2: Vec<i16>
     b2: i32
-    # la escala de w2 con que se guardó (64 las viejas, 128 las nuevas)
+    # the scale of w2 it was stored with (64 the old ones, 128 the new ones)
     qb: i32
-    # buckets por rey (w1 tiene nb * 768 filas)
+    # king buckets (w1 has nb * 768 rows)
     nb: i32
-    # cambia con cada red cargada (para que las posiciones rearmen el acumulador)
+    # changes with each loaded net (so that the positions rebuild the accumulator)
     view: i32
 }
 
-fn empty() -> Red {
-    return Red { h: 0, w1: vec_new(), b1: vec_new(), w2: vec_new(), b2: 0, view: 0, qb: QB(), nb: 1 }
+fn empty() -> Net {
+    return Net { h: 0, w1: vec_new(), b1: vec_new(), w2: vec_new(), b2: 0, view: 0, qb: QB(), nb: 1 }
 }
 
-fn save(r: Red, path_: str) -> Result<i32> {
+fn save(r: Net, path_: str) -> Result<i32> {
     let f = file_open(path_, "w")?
     let parts: Vec<str> = vec_new()
     parts.push("nnue-ajedrez " + to_str(INPUTS()) + " " + to_str(r.h) + " " + to_str(r.qb) + " " + to_str(r.nb))
@@ -46,44 +46,44 @@ fn save(r: Red, path_: str) -> Result<i32> {
     return Ok(r.h)
 }
 
-fn load(path_: str) -> Result<Red> {
+fn load(path_: str) -> Result<Net> {
     let f = file_open(path_, "r")?
     let whole = f.read_all()?
     f.close()
     let lines_ = text.lines(whole)
-    let head = text.split_whitespace(rules.en(lines_, 0))
-    if rules.en(head, 0) != "nnue-ajedrez" or rules.en(head, 1) != to_str(INPUTS()) {
-        return Err(path_ + " no es una red de este motor")
+    let head = text.split_whitespace(rules.item(lines_, 0))
+    if rules.item(head, 0) != "nnue-ajedrez" or rules.item(head, 1) != to_str(INPUTS()) {
+        return Err(path_ + " is not a net of this engine")
     }
-    let h = int(rules.en(head, 2))?
+    let h = int(rules.item(head, 2))?
     let mut nb = 1
     if head.len() >= 5 {
-        nb = int(rules.en(head, 4))?
+        nb = int(rules.item(head, 4))?
     }
-    let r = Red { h: h, w1: vec_new(nb * INPUTS() * h), b1: vec_new(h), w2: vec_new(2 * h), b2: 0, view: 1 + to_i32(rand() * 1000000000.0), qb: 64, nb: nb }
+    let r = Net { h: h, w1: vec_new(nb * INPUTS() * h), b1: vec_new(h), w2: vec_new(2 * h), b2: 0, view: 1 + to_i32(rand() * 1000000000.0), qb: 64, nb: nb }
     if head.len() >= 4 {
-        r.qb = int(rules.en(head, 3))?
+        r.qb = int(rules.item(head, 3))?
     }
     let mut k = 1
     for i in 0..nb * INPUTS() * h {
-        r.w1.push(to_i16(int(text.trim(rules.en(lines_, k)))?))
+        r.w1.push(to_i16(int(text.trim(rules.item(lines_, k)))?))
         k = k + 1
     }
     for i in 0..h {
-        r.b1.push(to_i16(int(text.trim(rules.en(lines_, k)))?))
+        r.b1.push(to_i16(int(text.trim(rules.item(lines_, k)))?))
         k = k + 1
     }
     for i in 0..2 * h {
-        r.w2.push(to_i16(int(text.trim(rules.en(lines_, k)))?))
+        r.w2.push(to_i16(int(text.trim(rules.item(lines_, k)))?))
         k = k + 1
     }
-    r.b2 = int(text.trim(rules.en(lines_, k)))?
+    r.b2 = int(text.trim(rules.item(lines_, k)))?
     return Ok(r)
 }
 
-# arma en p el acumulador de cero, con una copia de W1 (para que reglas._fix
-# lo pueda llevar al día sin saber de la red)
-fn prepare(p: rules.Position, r: Red) {
+# builds the accumulator of p from scratch, with a copy of W1 (so that rules._fix
+# can keep it up to date without knowing about the net)
+fn prepare(p: rules.Position, r: Net) {
     let h = r.h
     if p.nn_w1.len() != r.w1.len() {
         while p.nn_w1.len() > 0 { p.nn_w1.pop() }
@@ -92,11 +92,11 @@ fn prepare(p: rules.Position, r: Red) {
     p.nn_nb = r.nb
     p.nn_w1.copy_from(r.w1)
     if p.nn_h != h {
-        # otro tamaño de red: la pila se arma de nuevo
+        # another net size: the stack is built again
         while p.acc.len() > 0 { p.acc.pop() }
         while p.nn_ready.len() > 0 { p.nn_ready.pop() }
-        while p.nn_ncamb.len() > 0 { p.nn_ncamb.pop() }
-        while p.nn_camb.len() > 0 { p.nn_camb.pop() }
+        while p.nn_nchanges.len() > 0 { p.nn_nchanges.pop() }
+        while p.nn_changes.len() > 0 { p.nn_changes.pop() }
         p.nn_h = h
     }
     rules.nn_place(p, p.nn_k)
@@ -105,8 +105,8 @@ fn prepare(p: rules.Position, r: Red) {
     p.nn_show = r.view
 }
 
-# el lugar de arriba de la pila, de cero (b1 + las filas de todas las piezas)
-fn _rebuild(p: rules.Position, r: Red) {
+# the top slot of the stack, from scratch (b1 + the rows of all the pieces)
+fn _rebuild(p: rules.Position, r: Net) {
     let h = r.h
     let a = p.nn_k * 2 * h
     rules.nn_buckets_of(p, p.nn_k)
@@ -122,18 +122,18 @@ fn _rebuild(p: rules.Position, r: Red) {
         }
     }
     p.nn_ready[p.nn_k] = 1
-    p.nn_ncamb[p.nn_k] = 0
+    p.nn_nchanges[p.nn_k] = 0
 }
 
-# lo que vale la posición para quien mueve, en centipeones
-fn value(p: rules.Position, r: Red) -> i32 {
+# what the position is worth for the side to move, in centipawns
+fn value(p: rules.Position, r: Net) -> i32 {
     if p.nn_show != r.view { prepare(p, r) }
     if not rules.nn_up_to_date(p) { _rebuild(p, r) }
     let h = r.h
     let a = p.nn_k * 2 * h
-    let yo = a + (if p.turn == 0 { 0 } else { h })
+    let me = a + (if p.turn == 0 { 0 } else { h })
     let other = a + (if p.turn == 0 { h } else { 0 })
-    # (punto_crelu: SIMD de scar-nous; suma de clamp(acc, 0, QA) * w2)
-    let s = r.b2 + p.acc[yo..yo + h].dot_crelu2(r.w2[0..h], p.acc[other..other + h], r.w2[h..2 * h], 255)
+    # (dot_crelu: SIMD of scar-nous; sum of clamp(acc, 0, QA) * w2)
+    let s = r.b2 + p.acc[me..me + h].dot_crelu2(r.w2[0..h], p.acc[other..other + h], r.w2[h..2 * h], 255)
     return to_i32(to_i64(s) * to_i64(SCALE()) / to_i64(QA() * r.qb))
 }

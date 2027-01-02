@@ -1,6 +1,6 @@
-# Scar Mrk - Copyright (C) 2026 wins58xp - GPL-3.0-or-later (ver LICENSE)
-# Motor UCI. Tres regiones: main lee las órdenes, `motor` piensa y `writer`
-# responde (abre /dev/stdout en cada línea para que no quede en un buffer).
+# Scar Mrk - Copyright (C) 2026 wins58xp - GPL-3.0-or-later (see LICENSE)
+# UCI engine. Three regions: main reads the orders, `engine` thinks and `writer`
+# answers (it opens /dev/stdout for each line so that it does not stay in a buffer).
 use "rules"
 use "evaluate"
 use "search"
@@ -12,8 +12,8 @@ use "text"
 
 fn VERSION() -> str { return "0.1.1-alfa" }
 fn NAME() -> str { return "Scar Mrk" }
-# la red que usa el motor si no se le dice otra (red= o ArchivoNNUE): la red
-# propia publicada, hecha solo con partidas y evaluaciones de SCAR
+# the net the engine uses if it is not told another (net= or NNUEFile): the own
+# published net, made only with games and evaluations of SCAR
 fn DEFAULT_NET() -> str { return "scar_mrk.pesos" }
 
 fn _exists(path_: str) -> bool {
@@ -26,7 +26,7 @@ fn _exists(path_: str) -> bool {
     }
 }
 
-# carpeta del ejecutable, desde /proc/self/cmdline ("" si no se sabe)
+# folder of the executable, from /proc/self/cmdline ("" if unknown)
 fn _executable_folder() -> str {
     let mut path_ = ""
     match file_open("/proc/self/cmdline", "r") {
@@ -60,7 +60,7 @@ fn _executable_folder() -> str {
     return text.substr(path_, 0, last_)
 }
 
-# la red por omisión: en la carpeta actual o, si no está ahí, junto al ejecutable
+# the default net: in the current folder or, if it is not there, next to the executable
 fn _default_net() -> str {
     if _exists(DEFAULT_NET()) {
         return DEFAULT_NET()
@@ -75,36 +75,54 @@ fn _default_net() -> str {
     return DEFAULT_NET()
 }
 
+# the options and arguments had Spanish names up to 0.1.1: they are still accepted,
+# so that a bot or a script configured with them keeps working
+fn _current_name(name: str) -> str {
+    if name == "UsarLibro" { return "UseBook" }
+    if name == "Repertorio" { return "Repertoire" }
+    if name == "UsarRed" { return "UseNet" }
+    if name == "ArchivoNNUE" { return "NNUEFile" }
+    if name == "Parametros" { return "Parameters" }
+    if name == "Ajustes" { return "Settings" }
+    return "" + name
+}
+
+fn _current_argument(a: str) -> str {
+    if a == "red=ninguna" { return "net=none" }
+    if text.starts_with(a, "red=") { return "net=" + text.substr(a, 4, len(a)) }
+    return "" + a
+}
+
 struct Order {
-    # 0 pensar, 1 nueva partida
+    # 0 think, 1 new game
     kind: i32
     fen: str
     moves: Vec<str>
     seconds: f64
-    prof: i32
+    plies: i32
     nodes: i64
     infinite: bool
     use_net: bool
     use_book: bool
-    # el repertorio (repertorio.scar), aparte del libro de la base
+    # the repertoire (repertoire.scar), apart from the book of the base
     use_rep: bool
     base: str
-    # Threads y Hash (MB)
+    # Threads and Hash (MB)
     threads: i32
     hash: i32
     settings: i32
-    # el archivo de la red NNUE (setoption name ArchivoNNUE)
-    red: str
-    # con reloj: el tope duro; 0 si no hay
+    # the file of the NNUE net (setoption name NNUEFile)
+    net: str
+    # with a clock: the hard cap; 0 if there is none
     limit: f64
-    # "go ponder": piensa en el tiempo del rival (sin libro, hasta ponderhit/stop)
+    # "go ponder": think on the rival's time (no book, until ponderhit/stop)
     ponder: bool
     par: str
-    # la carpeta de las tablas Syzygy (vacía: no hay)
+    # the folder of the Syzygy tablebases (empty: none)
     syzygy: str
 }
 
-# tras un ponderhit: espera `sec` segundos (cancelable) y manda parar
+# after a ponderhit: wait `sec` seconds (can be cancelled) and order the stop
 task ponder_clock(sec: f64, cancel: Chan<i32>, halt: Chan<i32>) -> i32 {
     let end = now() + sec
     while now() < end {
@@ -136,25 +154,25 @@ task writer(lines_: Chan<str>) -> i32 {
     return n
 }
 
-# pone en p la posición (reusando sus tablas: armarlas de nuevo tarda)
+# puts the position in p (reusing its tables: building them again takes time)
 fn put_position(p: rules.Position, fen: str, moves: Vec<str>) {
-    if fen == "startpos" or not rules.fen_en(p, fen) {
-        rules.fen_en(p, rules.INITIAL())
+    if fen == "startpos" or not rules.set_fen(p, fen) {
+        rules.set_fen(p, rules.INITIAL())
     }
     for i in 0..moves.len() {
-        let m = book.from_uci(p, rules.en(moves, i))
+        let m = book.from_uci(p, rules.item(moves, i))
         if m >= 0 {
             rules.make(p, m)
         }
     }
 }
 
-# de quién es el turno, sin armar la posición
+# whose turn it is, without building the position
 fn turn_of(fen: str, moves: Vec<str>) -> i32 {
     let mut t = 0
     if fen != "startpos" {
         let ws = text.split_whitespace(fen)
-        if rules.en(ws, 1) == "b" { t = 1 }
+        if rules.item(ws, 1) == "b" { t = 1 }
     }
     return (t + moves.len()) % 2
 }
@@ -168,7 +186,7 @@ fn position_of(fen: str, moves: Vec<str>) -> rules.Position {
         }
     }
     for i in 0..moves.len() {
-        let m = book.from_uci(p, rules.en(moves, i))
+        let m = book.from_uci(p, rules.item(moves, i))
         if m >= 0 {
             rules.make(p, m)
         }
@@ -179,12 +197,12 @@ fn position_of(fen: str, moves: Vec<str>) -> rules.Position {
 fn copy_texts(v: Vec<str>) -> Vec<str> {
     let r: Vec<str> = vec_new(v.len())
     for i in 0..v.len() {
-        r.push(rules.en(v, i))
+        r.push(rules.item(v, i))
     }
     return r
 }
 
-task motor(orders: Chan<Order>, output: Chan<str>, halt: Chan<i32>) -> i32 {
+task engine(orders: Chan<Order>, output: Chan<str>, halt: Chan<i32>) -> i32 {
     let ev = evaluate.evaluator()
     let mut has_net = false
     match evaluate.load_net("red.pesos") {
@@ -196,12 +214,12 @@ task motor(orders: Chan<Order>, output: Chan<str>, halt: Chan<i32>) -> i32 {
     }
     let m = search.engine_with(ev, halt, output, true)
     let mut syz_loaded = ""
-    # una sola posición para todas las búsquedas (sus tablas se arman una vez)
+    # a single position for all the searches (its tables are built once)
     let p = rules.initial()
     let mut lib = book.new(30, 1 << 22)
-    # el repertorio (aperturas elegidas) se mira antes que el libro de la base
-    let rep_b = repertoire.book_of(0)
-    let rep_n = repertoire.book_of(1)
+    # the repertoire (chosen openings) is looked at before the book of the base
+    let rep_white = repertoire.book_of(0)
+    let rep_black = repertoire.book_of(1)
     let mut loaded_base = ""
     let mut thought = 0
     while let Some(o) = orders.recv() {
@@ -209,25 +227,25 @@ task motor(orders: Chan<Order>, output: Chan<str>, halt: Chan<i32>) -> i32 {
             search.clean(m)
         } else {
             search.fix(m, o.threads, o.hash)
-            if len(o.red) > 0 and o.red != m.ev.nn_path {
-                evaluate.set_nnue_net(m.ev, o.red)
+            if len(o.net) > 0 and o.net != m.ev.nn_path {
+                evaluate.set_nnue_net(m.ev, o.net)
             }
             search.put_settings(m, o.settings)
             m.ev.mode = if o.use_net and has_net { evaluate.WITH_NET() } else { evaluate.BY_HAND() }
             put_position(p, o.fen, o.moves)
             let mut move = 0
             let mut final_info = ""
-            # con límite de nodos (etiquetar, generar partidas) siempre se busca: una
-            # jugada del libro o del repertorio no trae evaluación
+            # with a node limit (labelling, generating games) always search: a
+            # move from the book or the repertoire brings no evaluation
             if o.use_rep and not o.infinite and o.nodes == to_i64(0) {
-                let r = repertoire.query(rep_b, rep_n, p)
+                let r = repertoire.query(rep_white, rep_black, p)
                 if r.move != 0 {
                     move = r.move
-                    output.send("info string repertorio: " + r.text_)
+                    output.send("info string repertoire: " + r.text_)
                 }
             }
             if move == 0 and o.use_book and not o.infinite and o.nodes == to_i64(0) {
-                # el libro de la base se abre recién cuando hace falta (puede ser grande)
+                # the book of the base is only opened when needed (it can be large)
                 if loaded_base != o.base {
                     lib = book.open(o.base, 30, 1 << 22)
                     loaded_base = "" + o.base
@@ -235,7 +253,7 @@ task motor(orders: Chan<Order>, output: Chan<str>, halt: Chan<i32>) -> i32 {
                 let q = book.query(lib, p, 5)
                 if q.move != 0 {
                     move = q.move
-                    output.send("info string libro: " + q.text_)
+                    output.send("info string book: " + q.text_)
                 }
             }
             if move == 0 {
@@ -243,7 +261,7 @@ task motor(orders: Chan<Order>, output: Chan<str>, halt: Chan<i32>) -> i32 {
                 if o.syzygy != syz_loaded {
                     m.tb_max = syzygy.begin(o.syzygy)
                     syz_loaded = "" + o.syzygy
-                    output.send("info string Syzygy: tablas de hasta " + to_str(m.tb_max) + " piezas")
+                    output.send("info string Syzygy: tables of up to " + to_str(m.tb_max) + " pieces")
                 }
                 if not o.infinite and syzygy.fits(p, m.tb_max) {
                     let jt = syzygy.best(p)
@@ -254,12 +272,12 @@ task motor(orders: Chan<Order>, output: Chan<str>, halt: Chan<i32>) -> i32 {
                 }
             }
             if move == 0 {
-                let prof = if o.infinite { 1000 } else { o.prof }
+                let plies = if o.infinite { 1000 } else { o.plies }
                 if len(o.par) > 0 {
                     let ps = text.split(o.par, ",")
                     let v: Vec<i32> = vec_new(ps.len())
                     for i in 0..ps.len() {
-                        match int(rules.en(ps, i)) {
+                        match int(rules.item(ps, i)) {
                             Ok(x) => { v.push(x) }
                             Err(e) => {}
                         }
@@ -269,10 +287,10 @@ task motor(orders: Chan<Order>, output: Chan<str>, halt: Chan<i32>) -> i32 {
                 let flex = o.limit > 0.0 and (m.settings & search.FLEXIBLE_TIME()) != 0
                 m.soft = if flex { o.seconds } else { 0.0 }
                 m.node_limit = o.nodes
-                # con límite de nodos: una sola línea info, en la misma escritura que bestmove
+                # with a node limit: a single info line, in the same write as bestmove
                 let with_info = m.with_info
                 if o.nodes > to_i64(0) { m.with_info = false }
-                let r = search.think(m, p, prof, if flex { o.limit } else { o.seconds })
+                let r = search.think(m, p, plies, if flex { o.limit } else { o.seconds })
                 m.with_info = with_info
                 m.soft = 0.0
                 m.node_limit = to_i64(0)
@@ -286,7 +304,7 @@ task motor(orders: Chan<Order>, output: Chan<str>, halt: Chan<i32>) -> i32 {
             } else if len(final_info) > 0 {
                 output.send(final_info + "bestmove " + rules.uci_text(move))
             } else {
-                # y la respuesta que espera del rival, para pensar en su tiempo
+                # and the reply it expects from the rival, to think on its time
                 let lp = search.pv_line(m, p, move, 2)
                 if lp.len() >= 2 {
                     output.send("bestmove " + rules.uci_text(move) + " ponder " + rules.uci_text(lp[1]))
@@ -301,29 +319,29 @@ task motor(orders: Chan<Order>, output: Chan<str>, halt: Chan<i32>) -> i32 {
     return thought
 }
 
-fn _number(ws: Vec<str>, key_: str, si_no: i64) -> i64 {
+fn _number(ws: Vec<str>, key_: str, fallback: i64) -> i64 {
     for i in 0..ws.len() - 1 {
-        if rules.en(ws, i) == key_ {
-            match int64(rules.en(ws, i + 1)) {
+        if rules.item(ws, i) == key_ {
+            match int64(rules.item(ws, i + 1)) {
                 Ok(n) => { return n }
-                Err(e) => { return si_no }
+                Err(e) => { return fallback }
             }
         }
     }
-    return si_no
+    return fallback
 }
 
 fn _has(ws: Vec<str>, key_: str) -> bool {
     for i in 0..ws.len() {
-        if rules.en(ws, i) == key_ {
+        if rules.item(ws, i) == key_ {
             return true
         }
     }
     return false
 }
 
-# cuánto pensar: movetime si lo dan; si no, una parte del reloj.
-# margen: Move Overhead. tope: límite del reloj flexible (0 sin reloj)
+# how long to think: movetime if given; otherwise, a share of the clock.
+# margin: Move Overhead. cap: limit of the flexible clock (0 without a clock)
 fn limit_for(ws: Vec<str>, turn: i32, margin: i64, normal: f64) -> f64 {
     if _number(ws, "movetime", -1) >= 0 {
         return 0.0
@@ -332,8 +350,8 @@ fn limit_for(ws: Vec<str>, turn: i32, margin: i64, normal: f64) -> f64 {
     if clock < 0 {
         return 0.0
     }
-    let missing = _number(ws, "movestogo", 30)
-    let remains = max(to_i64(0), clock - margin * min(missing, 10))
+    let moves_left = _number(ws, "movestogo", 30)
+    let remains = max(to_i64(0), clock - margin * min(moves_left, 10))
     return max(normal, min(normal * 2.5, to_f64(remains) / 5000.0 - 0.02))
 }
 
@@ -347,11 +365,11 @@ fn seconds_for(ws: Vec<str>, turn: i32, margin: i64) -> f64 {
         return 5.0
     }
     let inc = _number(ws, if turn == 0 { "winc" } else { "binc" }, 0)
-    let missing = _number(ws, "movestogo", 30)
-    # el reloj menos lo que se pierde en las jugadas que faltan
-    let remains = max(to_i64(0), clock - margin * min(missing, 10))
-    let t = to_f64(remains) / to_f64(max(missing, 1)) + to_f64(inc) * 0.8 - to_f64(margin)
-    # nunca más de un tercio de lo que queda, y un margen para no perder por tiempo
+    let moves_left = _number(ws, "movestogo", 30)
+    # the clock minus what is lost in the moves to go
+    let remains = max(to_i64(0), clock - margin * min(moves_left, 10))
+    let t = to_f64(remains) / to_f64(max(moves_left, 1)) + to_f64(inc) * 0.8 - to_f64(margin)
+    # never more than a third of what is left, and a margin not to lose on time
     return max(0.01, min(t, to_f64(remains) / 3.0) / 1000.0 - 0.02)
 }
 
@@ -359,35 +377,36 @@ fn main() {
     let output: Chan<str> = chan_new()
     let orders: Chan<Order> = chan_new()
     let halt: Chan<i32> = chan_new()
-    let esc = spawn writer(output)
-    let mot = spawn motor(orders, output, halt)
+    let writer_task = spawn writer(output)
+    let engine_task = spawn engine(orders, output, halt)
     let mut fen = "startpos"
     let mut moves: Vec<str> = vec_new()
     let mut use_net = false
-    # libro de la base: apagado por omisión (UsarLibro)
+    # book of the base: off by default (UseBook)
     let mut use_book = false
-    # el repertorio: prendido por omisión
-    let mut red_nn = "" + _default_net()
+    # the repertoire: on by default
+    let mut nnue_path = "" + _default_net()
     let mut use_rep = true
     let mut margin_ms: i64 = 0
     let mut folder = "base"
     let mut thinking = false
-    # el último go ponder y el canal para cancelar su reloj
+    # the last go ponder and the channel to cancel its clock
     let mut ws_ponder: Vec<str> = vec_new()
     let mut cancel: Chan<i32> = chan_new()
     let mut clocks: Vec<Task<i32>> = vec_new()
     let mut threads = 1
     let mut hash = 16
     let mut settings = search.SETTINGS()
-    # los márgenes de la búsqueda ("90,120,..."; vacío: los de siempre)
+    # the search margins ("90,120,..."; empty: the usual ones)
     let mut par_txt = ""
-    # (sin SyzygyPath: las de ~/syzygy, si están)
+    # (without SyzygyPath: those of ~/syzygy, if they are there)
     let mut syz = syzygy.default_path()
-    # argumentos: red=ARCHIVO (otra red; "red=ninguna": la evaluación a mano)
+    # arguments: net=FILE (another net; "net=none": the hand-made evaluation)
     for i in 0..8 {
         match arg(i) {
             Some(x) => {
-                if text.starts_with(x, "red=") { red_nn = text.substr(x, 4, len(x)) }
+                let a = _current_argument(x)
+                if text.starts_with(a, "net=") { nnue_path = text.substr(a, 4, len(a)) }
             }
             None => {}
         }
@@ -403,43 +422,43 @@ fn main() {
                             follows = false
                         } else if b[0] == to_u8(10) {
                             let ws = text.split_whitespace(line)
-                            let order = rules.en(ws, 0)
+                            let order = rules.item(ws, 0)
                             if order == "uci" {
                                 output.send("id name " + NAME() + " " + VERSION())
                                 output.send("id author wins58xp")
-                                output.send("option name UsarLibro type check default false")
-                                output.send("option name Repertorio type check default true")
-                                output.send("option name UsarRed type check default false")
+                                output.send("option name UseBook type check default false")
+                                output.send("option name Repertoire type check default true")
+                                output.send("option name UseNet type check default false")
                                 output.send("option name Base type string default base")
                                 output.send("option name Threads type spin default 1 min 1 max " + to_str(search.MAX_THREADS()))
                                 output.send("option name Hash type spin default 16 min 1 max 16384")
-                                output.send("option name ArchivoNNUE type string default " + DEFAULT_NET())
+                                output.send("option name NNUEFile type string default " + DEFAULT_NET())
                                 output.send("option name Move Overhead type spin default 0 min 0 max 5000")
                                 output.send("option name Ponder type check default false")
-                                output.send("option name Parametros type string default ")
+                                output.send("option name Parameters type string default ")
                                 output.send("option name SyzygyPath type string default <empty>")
-                                output.send("option name Ajustes type spin default " + to_str(search.SETTINGS()) + " min 0 max 16777215")
-                                # avisa si falta la red (sin ella juega con la evaluación a mano)
-                                if red_nn != "ninguna" and not _exists(red_nn) {
-                                    output.send("info string no está la red " + red_nn + ": juega con la evaluación a mano")
+                                output.send("option name Settings type spin default " + to_str(search.SETTINGS()) + " min 0 max 16777215")
+                                # warn if the net is missing (without it, it plays with the hand-made evaluation)
+                                if nnue_path != "none" and not _exists(nnue_path) {
+                                    output.send("info string the net " + nnue_path + " is not there: playing with the hand-made evaluation")
                                 }
                                 output.send("uciok")
                             } else if order == "isready" {
                                 output.send("readyok")
                             } else if order == "ucinewgame" {
-                                orders.send(Order { kind: 1, fen: "", moves: vec_new(), seconds: 0.0, prof: 0, nodes: to_i64(0), infinite: false,
-                                                     use_net: false, use_book: false, use_rep: false, base: "", threads: 1, hash: 16, settings: 0, red: "", par: "", limit: 0.0, ponder: false, syzygy: "" })
+                                orders.send(Order { kind: 1, fen: "", moves: vec_new(), seconds: 0.0, plies: 0, nodes: to_i64(0), infinite: false,
+                                                     use_net: false, use_book: false, use_rep: false, base: "", threads: 1, hash: 16, settings: 0, net: "", par: "", limit: 0.0, ponder: false, syzygy: "" })
                             } else if order == "setoption" {
                                 # setoption name X value Y
-                                let name = rules.en(ws, 2)
-                                let value = rules.en(ws, 4)
-                                if name == "UsarRed" { use_net = value == "true" }
-                                if name == "UsarLibro" { use_book = value == "true" }
-                                if name == "Repertorio" { use_rep = value == "true" }
-                                if name == "Move" and rules.en(ws, 3) == "Overhead" {
+                                let name = _current_name(rules.item(ws, 2))
+                                let value = rules.item(ws, 4)
+                                if name == "UseNet" { use_net = value == "true" }
+                                if name == "UseBook" { use_book = value == "true" }
+                                if name == "Repertoire" { use_rep = value == "true" }
+                                if name == "Move" and rules.item(ws, 3) == "Overhead" {
                                     margin_ms = max(to_i64(0), min(to_i64(5000), _number(ws, "value", 0)))
                                 }
-                                if name == "ArchivoNNUE" and len(value) > 0 { red_nn = "" + value }
+                                if name == "NNUEFile" and len(value) > 0 { nnue_path = "" + value }
                                 if name == "Base" and len(value) > 0 { folder = "" + value }
                                 if name == "Threads" {
                                     threads = max(1, min(search.MAX_THREADS(), to_i32(_number(ws, "value", 1))))
@@ -447,10 +466,10 @@ fn main() {
                                 if name == "SyzygyPath" {
                                     syz = if value == "<empty>" { "" } else { "" + value }
                                 }
-                                if name == "Parametros" {
+                                if name == "Parameters" {
                                     par_txt = "" + value
                                 }
-                                if name == "Ajustes" {
+                                if name == "Settings" {
                                     settings = to_i32(_number(ws, "value", to_i64(search.SETTINGS())))
                                 }
                                 if name == "Hash" {
@@ -459,20 +478,20 @@ fn main() {
                             } else if order == "position" {
                                 moves = vec_new()
                                 let mut k = 1
-                                if rules.en(ws, 1) == "startpos" {
+                                if rules.item(ws, 1) == "startpos" {
                                     fen = "startpos"
                                     k = 2
-                                } else if rules.en(ws, 1) == "fen" {
+                                } else if rules.item(ws, 1) == "fen" {
                                     fen = ""
                                     k = 2
-                                    while k < ws.len() and rules.en(ws, k) != "moves" {
-                                        fen = fen + rules.en(ws, k) + " "
+                                    while k < ws.len() and rules.item(ws, k) != "moves" {
+                                        fen = fen + rules.item(ws, k) + " "
                                         k = k + 1
                                     }
                                 }
-                                if rules.en(ws, k) == "moves" {
+                                if rules.item(ws, k) == "moves" {
                                     for i in k + 1..ws.len() {
-                                        moves.push(rules.en(ws, i))
+                                        moves.push(rules.item(ws, i))
                                     }
                                 }
                             } else if order == "go" {
@@ -480,15 +499,15 @@ fn main() {
                                 cancel = chan_new()
                                 if _has(ws, "ponder") { ws_ponder = copy_texts(ws) }
                                 let infinite = _has(ws, "infinite") or _has(ws, "ponder")
-                                let prof = to_i32(_number(ws, "depth", 64))
+                                let plies = to_i32(_number(ws, "depth", 64))
                                 let sec = if infinite { 1000000.0 } else if (_has(ws, "depth") or _has(ws, "nodes")) and not _has(ws, "movetime") and not _has(ws, "wtime") { 1000000.0 } else { seconds_for(ws, turn_of(fen, moves), margin_ms) }
                                 let limit = if infinite or sec > 100000.0 { 0.0 } else { limit_for(ws, turn_of(fen, moves), margin_ms, sec) }
-                                orders.send(Order { kind: 0, fen: "" + fen, moves: copy_texts(moves), seconds: sec, prof: prof, nodes: to_i64(_number(ws, "nodes", 0)),
+                                orders.send(Order { kind: 0, fen: "" + fen, moves: copy_texts(moves), seconds: sec, plies: plies, nodes: to_i64(_number(ws, "nodes", 0)),
                                                      infinite: infinite, use_net: use_net, use_book: use_book, use_rep: use_rep, base: "" + folder,
-                                                     threads: threads, hash: hash, settings: settings, red: "" + red_nn, par: "" + par_txt, syzygy: "" + syz, limit: limit, ponder: _has(ws, "ponder") })
+                                                     threads: threads, hash: hash, settings: settings, net: "" + nnue_path, par: "" + par_txt, syzygy: "" + syz, limit: limit, ponder: _has(ws, "ponder") })
                                 thinking = true
                             } else if order == "ponderhit" {
-                                # acertó: ahora piensa con su reloj normal
+                                # it guessed right: now it thinks on its normal clock
                                 let sec = seconds_for(ws_ponder, turn_of(fen, moves), margin_ms)
                                 clocks.push(spawn ponder_clock(sec, cancel, halt))
                             } else if order == "stop" {
@@ -510,7 +529,7 @@ fn main() {
         }
         Err(e) => {}
     }
-    # al salir: si estaba pensando, que pare; después se cierra todo en orden
+    # on leaving: if it was thinking, stop it; then close everything in order
     if thinking {
         halt.send(1)
     }
@@ -519,7 +538,7 @@ fn main() {
         t.join()
     }
     orders.close()
-    mot.join()
+    engine_task.join()
     output.close()
-    esc.join()
+    writer_task.join()
 }

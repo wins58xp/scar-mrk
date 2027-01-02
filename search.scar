@@ -1,19 +1,19 @@
-# Búsqueda: alfa-beta (negamax) con profundización iterativa, quiescencia,
-# tabla de transposición, orden de jugadas (tabla, MVV-LVA, asesinas, historia),
-# jugada nula, LMR y Lazy SMP (Threads) sobre una tabla compartida.
+# Search: alpha-beta (negamax) with iterative deepening, quiescence,
+# transposition table, move ordering (table, MVV-LVA, killers, history),
+# null move, LMR and Lazy SMP (Threads) over a shared table.
 use "rules"
 use "evaluate"
 use "syzygy"
 
 fn MATE() -> i32 { return 100000 }
 fn INFINITE() -> i32 { return 1000000 }
-# entradas de la tabla por omisión (unos 5 MB); con fijar() se elige en MB
+# default entries of the table (about 5 MB); setup() picks it in MB
 fn TABLE() -> i32 { return 262144 }
-# lo que ocupa cada entrada: clave u64 + jugada, valor y profundidad i32
+# what each entry takes: u64 key + move, value and depth, i32
 fn ENTRY_BYTES() -> i32 { return 16 }
 fn MAX_THREADS() -> i32 { return 64 }
 
-# mejoras de la búsqueda (bits de m.ajustes); AJUSTES(): las prendidas por omisión
+# search improvements (bits of m.settings); SETTINGS(): the ones on by default
 fn ASPIRATION() -> i32 { return 1 }
 fn INVERSE_FUTILITY() -> i32 { return 2 }
 fn FUTILITY() -> i32 { return 4 }
@@ -22,44 +22,44 @@ fn DELTA_PRUNING() -> i32 { return 16 }
 fn LOG_REDUCTION() -> i32 { return 32 }
 fn MATE_DISTANCE() -> i32 { return 64 }
 fn ADAPTIVE_NULL_MOVE() -> i32 { return 128 }
-# la evaluación afinada (evaluar.afinada) en vez de la de a mano
+# the tuned evaluation (evaluate.tuned) instead of the hand-made one
 fn NEW_EVAL() -> i32 { return 256 }
-# capturas malas (una pieza cara toma una barata que está defendida): en la
-# quiescencia no se miran, y en la búsqueda se prueban al final
+# bad captures (an expensive piece takes a cheap defended one): quiescence
+# does not look at them, and the search tries them last
 fn BAD_CAPTURES() -> i32 { return 512 }
-# sin jugada de la tabla, a profundidad 4 o más, se busca una menos (IIR)
+# with no table move, at depth 4 or more, search one ply less (IIR)
 fn REDUCTION_NO_TABLE() -> i32 { return 1024 }
-# la jugada que respondió bien a la anterior del rival se prueba temprano
+# the move that answered the rival's last one well is tried early
 fn COUNTERMOVE() -> i32 { return 2048 }
-# 4096: la historia castiga las tranquilas que no cortaron (con gravedad)
+# 4096: history punishes the quiet moves that did not cut (with gravity)
 fn HISTORY_MALUS() -> i32 { return 4096 }
-# 8192: las jugadas tardías con buena historia se reducen menos, y las de mala
-# historia más (necesita 4096 para que la historia tenga signo)
+# 8192: late moves with good history are reduced less, and those with bad
+# history more (needs 4096 so that the history has a sign)
 fn HISTORY_REDUCTION() -> i32 { return 8192 }
-# 16384: extensión singular
+# 16384: singular extension
 fn SINGULAR() -> i32 { return 16384 }
-# 32768: evaluar con la red NNUE (nnue.pesos), si está
+# 32768: evaluate with the NNUE net (nnue.pesos), if it is there
 fn NNUE() -> i32 { return 32768 }
-# 65536: historia de continuación: cuánto sirvió esta jugada después de la
-# jugada anterior del rival (pieza y casilla de las dos)
+# 65536: continuation history: how useful this move was after the rival's
+# previous one (piece and square of both)
 fn CONTINUATION() -> i32 { return 65536 }
-# 131072: reloj flexible: menos tiempo si la mejor jugada no cambia
+# 131072: flexible clock: less time if the best move does not change
 fn FLEXIBLE_TIME() -> i32 { return 131072 }
-# 262144: ProbCut: si una captura, mirada poco hondo, ya pasa beta por mucho,
-# se corta sin mirar el resto
+# 262144: ProbCut: if a capture, looked at shallowly, already beats beta by a lot,
+# cut without looking at the rest
 fn PROBCUT() -> i32 { return 262144 }
-# 524288: corrección de la evaluación: lo que la búsqueda vio que la evaluación
-# se equivoca, según la estructura de peones, se suma a la evaluación para podar
+# 524288: evaluation correction: how wrong the search found the evaluation to be,
+# by pawn structure, is added to the evaluation used for pruning
 fn CORRECTION() -> i32 { return 524288 }
-# 1048576: factor de escala en finales que suelen ser tablas (evaluar.escala)
+# 1048576: scale factor in endgames that tend to be drawn (evaluate.scale)
 fn SCALE() -> i32 { return 1048576 }
-# 2097152: si una captura deja un final de solo reyes y peones, se mira más
-# hondo... (6 jugadas más: las carreras de peones se deciden lejos)
+# 2097152: if a capture leaves only kings and pawns, look deeper
+# (6 plies more: pawn races are decided far away)
 fn PAWN_ENDGAME() -> i32 { return 2097152 }
 fn SETTINGS() -> i32 { return 2137599 }
-# ---- márgenes afinables (SPSA) ----
-# 0 futilidad inversa, 1 futilidad, 2 ProbCut, 3 aspiración, 4 y 5 nula
-# (base, divisor), 6 y 7 LMR (base, divisor) * 100, 8 tranquilas antes de podar
+# ---- tunable margins (SPSA) ----
+# 0 reverse futility, 1 futility, 2 ProbCut, 3 aspiration, 4 and 5 null move
+# (base, divisor), 6 and 7 LMR (base, divisor) * 100, 8 quiet moves before pruning
 fn param_default() -> Vec<i32> {
     let v: Vec<i32> = vec_new(9)
     v.push(90)
@@ -80,8 +80,8 @@ fn _copy_param(v: Vec<i32>) -> Vec<i32> {
     return r
 }
 
-# cambia los márgenes (y rehace la tabla de LMR si cambió)
-fn set_param(m: Motor, v: Vec<i32>) {
+# changes the margins (and rebuilds the LMR table if it changed)
+fn set_param(m: Engine, v: Vec<i32>) {
     if v.len() != m.par.len() {
         return
     }
@@ -95,14 +95,14 @@ fn set_param(m: Motor, v: Vec<i32>) {
     }
 }
 
-fn _with(m: Motor, bit: i32) -> bool { return (m.settings & bit) != 0 }
+fn _with(m: Engine, bit: i32) -> bool { return (m.settings & bit) != 0 }
 
-fn put_settings(m: Motor, a: i32) {
+fn put_settings(m: Engine, a: i32) {
     m.settings = a
     m.ev.new = (a & NEW_EVAL()) != 0
     evaluate.use_nnue(m.ev, (a & NNUE()) != 0)
     m.ev.scale_by = (a & SCALE()) != 0
-    # las tablas de la continuación (4 MB) y de la corrección, solo si se usan
+    # the continuation (4 MB) and correction tables, only if they are used
     if (a & CONTINUATION()) != 0 and m.cont.len() == 0 {
         for i in 0..1024 * 1024 { m.cont.push(0) }
     }
@@ -112,19 +112,19 @@ fn put_settings(m: Motor, a: i32) {
 }
 fn MAX_PLY() -> i32 { return 64 }
 
-# lo que se guarda de cada posición en la tabla: exacto, o una cota
+# what is stored of each position in the table: exact, or a bound
 fn EXACT() -> i32 { return 0 }
 fn LOWER_BOUND() -> i32 { return 1 }
 fn UPPER_BOUND() -> i32 { return 2 }
 
-# lo que se le pide a un ayudante: buscar en `pos` una sola jugada de la raíz,
-# a profundidad `prof`, con la ventana (alfa, beta)
+# what a helper is asked: to search in `pos` a single root move,
+# at depth `plies`, with the window (alpha, beta)
 struct Job {
     id: i32
     part: i32
     pos: rules.Position
     move: i32
-    prof: i32
+    plies: i32
     alpha: i32
     beta: i32
     seconds: f64
@@ -132,8 +132,8 @@ struct Job {
     reload: bool
 }
 
-# lo que contesta: el valor de esa jugada (o una cota, si quedó fuera de la
-# ventana); completo = no lo pararon ni se le acabó el tiempo
+# what it answers: the value of that move (or a bound, if it fell outside the
+# window); complete = it was not stopped and did not run out of time
 struct Partial {
     id: i32
     part: i32
@@ -143,83 +143,83 @@ struct Partial {
     complete: bool
 }
 
-# pedido a una región de Lazy SMP: la posición en FEN y las claves previas
+# a request to a Lazy SMP region: the position as FEN and the previous keys
 struct JobSlot {
     id: i32
     fen: str
     keys: Vec<u64>
-    prof: i32
+    plies: i32
     seconds: f64
     mode: i32
     settings: i32
-    red: str
+    net: str
     par: Vec<i32>
     tb: i32
 }
 
-struct Motor {
+struct Engine {
     ev: evaluate.Evaluator
-    # tabla de transposición: dos u64 por entrada, [clave ^ datos, datos], así
-    # una entrada a medio escribir no pasa la prueba. Ver _save y _read.
+    # transposition table: two u64 per entry, [key ^ data, data], so that
+    # a half-written entry does not pass the check. See _save and _read.
     tt: Shared
-    # profundidad * 4 + tipo de cota
+    # depth * 4 + kind of bound
     killers: Vec<i32>
     history: Vec<i32>
     nodes: i64
     start: f64
     limit_: f64
     stop: bool
-    # para que otra región lo pare a mitad de una búsqueda (el "stop" de UCI,
-    # o cuando dejas de dejarlo pensar en tu turno): basta con mandar algo
+    # so that another region can stop it in the middle of a search (the UCI "stop",
+    # or when it is no longer allowed to think on your turn): sending anything will do
     halt: Chan<i32>
-    # si with_info, después de cada profundidad completa manda una línea "info"
-    # de UCI por `info`
+    # if with_info, after each complete depth it sends a UCI "info" line
+    # through `info`
     info: Chan<str>
     with_info: bool
-    # jugadas de la raíz excluidas (variantes múltiples, extensión singular)
+    # excluded root moves (multiple variations, singular extension)
     excluded: Vec<i32>
-    # la tabla: tam entradas (potencia de 2), y tam - 1 para el índice
+    # the table: `size` entries (a power of 2), and size - 1 for the index
     size: i32
     mask: i32
-    # Lazy SMP: regiones, MB de tabla y canales con los ayudantes
+    # Lazy SMP: regions, MB of table and channels with the helpers
     threads: i32
     mb: i32
     jobs: Chan<Job>
     partial: Chan<Partial>
     stops: Chan<i32>
     helpers: Vec<Task<i32>>
-    # canales de Lazy SMP: tareas, uno de parada por región y el de aviso
+    # Lazy SMP channels: tasks, one stop channel per region, and the notice one
     tasks_h: Vec<Chan<JobSlot>>
     stops_h: Vec<Chan<i32>>
     ready_count: Chan<i64>
     request: i32
-    # de dónde cargan la red los ayudantes y si hay que recargarla
+    # where the helpers load the net from, and whether to load it again
     net_path: str
     new_net: bool
-    # el pedido en curso (0: cualquier parada lo detiene)
+    # the request in progress (0: any stop halts it)
     job_id: i32
-    # qué mejoras de la búsqueda están prendidas (un bit cada una; ver PLAN.md)
+    # which search improvements are on (one bit each; see PLAN.md)
     settings: i32
-    # cuánto se reduce una jugada tardía: lmr[prof * 64 + número de jugada]
+    # how much a late move is reduced: lmr[depth * 64 + move number]
     lmr: Vec<i32>
-    # contrajugadas: contra[pieza * 128 + casilla] de la última jugada del rival
+    # countermoves: counter[piece * 128 + square] of the rival's last move
     against: Vec<i32>
-    # extensión singular: la jugada que no se mira en cada ply (0: ninguna)
-    sin: Vec<i32>
-    # historia de continuación: cont[anterior * 1024 + esta], cada una pieza * 64 + casilla
+    # singular extension: the move that is skipped at each ply (0: none)
+    excluded_at: Vec<i32>
+    # continuation history: cont[previous * 1024 + this], each one piece * 64 + square
     cont: Vec<i32>
-    # corrección de la evaluación: corr[turno * 16384 + clave de los peones]
+    # evaluation correction: corr[turn * 16384 + pawn key]
     corr: Vec<i32>
-    # el tiempo "blando" (el que se querría usar; 0: no hay, se usa limite)
+    # the "soft" time (the one we would like to use; 0: none, `limit` is used)
     soft: f64
-    # límite de nodos (0 = sin límite): blando, se termina la profundidad en curso
-    # y no se empieza otra; duro a 8 veces, por si una profundidad se alarga
+    # node limit (0 = no limit): soft, the depth in progress is finished
+    # and no other is started; hard at 8 times, in case a depth drags on
     node_limit: i64
-    # los márgenes de la búsqueda que se pueden afinar (SPSA): ver PAR_*
+    # the search margins that can be tuned (SPSA): see PAR_*
     par: Vec<i32>
-    # tablas Syzygy: hasta cuántas piezas (0: no hay)
+    # Syzygy tablebases: up to how many pieces (0: none)
     tb_max: i32
-    # la jugada anterior (pieza * 64 + casilla) del nodo que está ordenando
+    # the previous move (piece * 64 + square) of the node being ordered
     cu_act: i32
 }
 
@@ -229,30 +229,30 @@ struct GameResult {
     depth: i32
     nodes: i64
     seconds: f64
-    # la línea que espera, en UCI, separada por espacios
+    # the expected line, in UCI, separated by spaces
     line: str
 }
 
-fn motor(ev: evaluate.Evaluator) -> Motor {
+fn engine(ev: evaluate.Evaluator) -> Engine {
     let halt: Chan<i32> = chan_new()
     let info: Chan<str> = chan_new()
     return engine_with(ev, halt, info, false)
 }
 
-# un motor que se puede parar mandando algo por `halt`, y que informa por
-# `info` si with_info
-fn engine_with(ev: evaluate.Evaluator, halt: Chan<i32>, info: Chan<str>, with_info: bool) -> Motor {
+# an engine that can be stopped by sending something through `halt`, and that
+# reports through `info` if with_info
+fn engine_with(ev: evaluate.Evaluator, halt: Chan<i32>, info: Chan<str>, with_info: bool) -> Engine {
     let tr: Chan<Job> = chan_new()
     let pa: Chan<Partial> = chan_new()
     let pr: Chan<i32> = chan_new()
-    let m = Motor { ev: ev, tt: shared_new(2), killers: vec_new(), history: vec_new(), nodes: 0, start: 0.0,
+    let m = Engine { ev: ev, tt: shared_new(2), killers: vec_new(), history: vec_new(), nodes: 0, start: 0.0,
                     limit_: 0.0, stop: false, halt: halt, info: info, with_info: with_info, excluded: vec_new(),
                     size: 0, mask: 0, threads: 1, mb: 0, jobs: tr, partial: pa, stops: pr, helpers: vec_new(), tasks_h: vec_new(), stops_h: vec_new(), ready_count: chan_new(),
                     request: 0, net_path: "red.pesos", new_net: false, job_id: 0,
-                    settings: SETTINGS(), lmr: _lmr_table(), against: _zeros(16 * 128), sin: _zeros(MAX_PLY()),
+                    settings: SETTINGS(), lmr: _lmr_table(), against: _zeros(16 * 128), excluded_at: _zeros(MAX_PLY()),
                     cont: vec_new(), corr: vec_new(), soft: 0.0, node_limit: to_i64(0), cu_act: -1, par: param_default(), tb_max: 0 }
     _table(m, TABLE())
-    # (con todos los ajustes por defecto, también la red NNUE si está nnue.pesos)
+    # (with all the default settings, also the NNUE net if nnue.pesos is there)
     put_settings(m, SETTINGS())
     for i in 0..MAX_PLY() * 2 {
         m.killers.push(0)
@@ -271,7 +271,7 @@ fn _zeros(n: i32) -> Vec<i32> {
     return v
 }
 
-# dónde se anota la contrajugada de la última jugada hecha en p (-1 si no hay)
+# where the countermove of the last move made in p is stored (-1 if none)
 fn _last(p: rules.Position) -> i32 {
     if p.done.len() == 0 {
         return -1
@@ -280,11 +280,11 @@ fn _last(p: rules.Position) -> i32 {
     if u == 0 {
         return -1
     }
-    let h = rules.up_to(u)
+    let h = rules.to_square(u)
     return p.t[h] * 128 + h
 }
 
-# reducciones de las jugadas tardías: 0,75 + ln(prof) * ln(jugada) / 2,25
+# reductions of the late moves: 0.75 + ln(depth) * ln(move) / 2.25
 fn _lmr_table() -> Vec<i32> {
     return _lmr_table_with(75, 225)
 }
@@ -305,14 +305,14 @@ fn _lmr_table_with(base: i32, div: i32) -> Vec<i32> {
     return t
 }
 
-# arma una tabla de `n` entradas (n: potencia de 2)
-fn _table(m: Motor, n: i32) {
+# builds a table of `n` entries (n: a power of 2)
+fn _table(m: Engine, n: i32) {
     m.tt = shared_new(2 * n)
     m.size = n
     m.mask = n - 1
 }
 
-# las entradas que caben en `mb` MB (la potencia de 2 más grande; al menos 1024)
+# the entries that fit in `mb` MB (the largest power of 2; at least 1024)
 fn inputs_of(mb: i32) -> i32 {
     let limit = to_i64(max(mb, 1)) * 1048576 / to_i64(ENTRY_BYTES())
     let mut n: i64 = 1024
@@ -322,8 +322,8 @@ fn inputs_of(mb: i32) -> i32 {
     return to_i32(n)
 }
 
-# Threads y Hash (MB en total). Si no cambian, la tabla se conserva.
-fn fix(m: Motor, threads0: i32, mb0: i32) {
+# Threads and Hash (MB in total). If they do not change, the table is kept.
+fn fix(m: Engine, threads0: i32, mb0: i32) {
     let threads = max(1, min(threads0, MAX_THREADS()))
     let mb = max(1, mb0)
     if threads == m.threads and mb == m.mb {
@@ -336,7 +336,7 @@ fn fix(m: Motor, threads0: i32, mb0: i32) {
         _table(m, inputs_of(mb))
         return
     }
-    # Lazy SMP: una sola tabla, compartida por la principal y los ayudantes
+    # Lazy SMP: a single table, shared by the main region and the helpers
     _table(m, inputs_of(mb))
     let li: Chan<i64> = chan_new()
     m.stops_h = vec_new()
@@ -351,8 +351,8 @@ fn fix(m: Motor, threads0: i32, mb0: i32) {
     m.ready_count = li
 }
 
-# termina los ayudantes; llamarlo antes de soltar un motor con varias regiones
-fn close_all(m: Motor) {
+# ends the helpers; call it before letting go of an engine with several regions
+fn close_all(m: Engine) {
     if m.helpers.len() > 0 {
         m.jobs.close()
         for i in 0..m.tasks_h.len() {
@@ -368,13 +368,13 @@ fn close_all(m: Motor) {
     m.threads = 1
 }
 
-# los ayudantes recargan la red en la próxima búsqueda
-fn warn_net(m: Motor) {
+# the helpers load the net again at the next search
+fn warn_net(m: Engine) {
     m.new_net = true
 }
 
-# olvida lo aprendido de partidas anteriores (para empezar una nueva)
-fn clean(m: Motor) {
+# forgets what was learnt in previous games (to start a new one)
+fn clean(m: Engine) {
     for i in 0..2 * m.size {
         m.tt.set(i, 0)
     }
@@ -389,11 +389,11 @@ fn clean(m: Motor) {
     }
 }
 
-fn _index(m: Motor, z: u64) -> i32 {
+fn _index(m: Engine, z: u64) -> i32 {
     return to_i32(z & to_u64(m.mask))
 }
 
-# un mate a `ply` jugadas de la raíz se guarda relativo a la posición
+# a mate `ply` moves away from the root is stored relative to the position
 fn _to_table(v: i32, ply: i32) -> i32 {
     if v > MATE() - 1000 { return v + ply }
     if v < -MATE() + 1000 { return v - ply }
@@ -406,24 +406,24 @@ fn _from_table(v: i32, ply: i32) -> i32 {
     return v
 }
 
-fn _save(m: Motor, z: u64, move: i32, value: i32, prof: i32, bound: i32, ply: i32) {
+fn _save(m: Engine, z: u64, move: i32, value: i32, plies: i32, bound: i32, ply: i32) {
     let i = _index(m, z) * 2
-    # (de a pares: clave y datos se leen y escriben juntos, nunca mezclados)
+    # (in pairs: key and data are read and written together, never mixed)
     let old: u64 = match m.tt.find_pair(i, z) {
         Some(v) => v
         None => to_u64(0)
     }
     let same = old != to_u64(0)
     let old_pc = to_i32((old >> to_u64(41)) & to_u64(4095)) - 1
-    # se reemplaza si es otra posición o si esta búsqueda fue más profunda
-    if not same or prof * 4 >= old_pc - 3 {
-        let d = to_u64(move & 524287) | (to_u64(_to_table(value, ply) + 1048576) << to_u64(20)) | (to_u64(max(0, prof * 4 + bound + 1)) << to_u64(41))
+    # replaced if it is another position or if this search went deeper
+    if not same or plies * 4 >= old_pc - 3 {
+        let d = to_u64(move & 524287) | (to_u64(_to_table(value, ply) + 1048576) << to_u64(20)) | (to_u64(max(0, plies * 4 + bound + 1)) << to_u64(41))
         m.tt.set_pair(i, z, d)
     }
 }
 
-# lo que hay en la tabla para la clave z: datos (0 si no está)
-fn _read(m: Motor, z: u64) -> u64 {
+# what the table has for key z: data (0 if it is not there)
+fn _read(m: Engine, z: u64) -> u64 {
     let i = _index(m, z) * 2
     match m.tt.find_pair(i, z) {
         Some(d) => { return d }
@@ -434,7 +434,7 @@ fn _d_move(d: u64) -> i32 { return to_i32(d & to_u64(524287)) }
 fn _d_value(d: u64) -> i32 { return to_i32((d >> to_u64(20)) & to_u64(2097151)) - 1048576 }
 fn _d_pc(d: u64) -> i32 { return to_i32((d >> to_u64(41)) & to_u64(4095)) - 1 }
 
-fn _time(m: Motor) {
+fn _time(m: Engine) {
     if (m.nodes & 2047) == 0 {
         if now() - m.start > m.limit_ {
             m.stop = true
@@ -453,24 +453,24 @@ fn _time(m: Motor) {
     }
 }
 
-# descarta paradas pendientes de búsquedas anteriores
-fn forget_stop(m: Motor) {
+# discards pending stops of previous searches
+fn forget_stop(m: Engine) {
     while let Some(x) = m.halt.try_recv() {
     }
 }
 
-# puntaje para ordenar las jugadas (más alto, antes); historia con gravedad
-fn _history(m: Motor, h: i32, b: i32) {
+# score to order the moves (higher goes first); history with gravity
+fn _history(m: Engine, h: i32, b: i32) {
     let x = m.history[h]
     m.history[h] = x + b - x * abs(b) / 16384
 }
 
-fn _cont(m: Motor, h: i32, b: i32) {
+fn _cont(m: Engine, h: i32, b: i32) {
     let x = m.cont[h]
     m.cont[h] = x + b - x * abs(b) / 16384
 }
 
-# pieza * 64 + casilla de la última jugada hecha (-1 si no hay)
+# piece * 64 + square of the last move made (-1 if none)
 fn _cu(p: rules.Position) -> i32 {
     if p.done.len() == 0 {
         return -1
@@ -479,16 +479,16 @@ fn _cu(p: rules.Position) -> i32 {
     if u == 0 {
         return -1
     }
-    let h = rules.up_to(u)
+    let h = rules.to_square(u)
     return (p.t[h] & 15) * 64 + rules.a64(h)
 }
 
-# pieza * 64 + casilla de la jugada j (antes de hacerla)
+# piece * 64 + square of move j (before making it)
 fn _ce(p: rules.Position, j: i32) -> i32 {
-    return (p.t[rules.start_at(j)] & 15) * 64 + rules.a64(rules.up_to(j))
+    return (p.t[rules.start_at(j)] & 15) * 64 + rules.a64(rules.to_square(j))
 }
 
-# la clave de la estructura de peones (14 bits), sin multiplicar
+# the key of the pawn structure (14 bits), without multiplying
 fn _pawns_key(p: rules.Position) -> i32 {
     let mut x = p.bb[1] ^ ((p.bb[9] << to_u64(7)) | (p.bb[9] >> to_u64(57)))
     x = x ^ (x >> to_u64(29))
@@ -501,21 +501,21 @@ fn _corr_i(p: rules.Position) -> i32 {
     return p.turn * 16384 + _pawns_key(p)
 }
 
-fn _score(m: Motor, p: rules.Position, j: i32, from_table: i32, ply: i32, u: i32) -> i32 {
+fn _score(m: Engine, p: rules.Position, j: i32, from_table: i32, ply: i32, u: i32) -> i32 {
     if j == from_table {
         return 10000000
     }
-    let v = p.t[rules.up_to(j)]
-    if v != 0 or rules.flag(j) == rules.EN_PASSANT() or rules.corona(j) != 0 {
-        let victima = if v == 0 { 100 } else { evaluate.piece_value(rules.kind(v)) }
+    let v = p.t[rules.to_square(j)]
+    if v != 0 or rules.flag(j) == rules.EN_PASSANT() or rules.promotion(j) != 0 {
+        let victim = if v == 0 { 100 } else { evaluate.piece_value(rules.kind(v)) }
         let who = evaluate.piece_value(rules.kind(p.t[rules.start_at(j)]))
         let base = if _with(m, BAD_CAPTURES()) and is_bad_capture(p, j) { -1000000 } else { 1000000 }
-        return base + victima * 10 - who / 10 + evaluate.piece_value(rules.corona(j))
+        return base + victim * 10 - who / 10 + evaluate.piece_value(rules.promotion(j))
     }
     if j == m.killers[ply * 2] { return 900000 }
     if j == m.killers[ply * 2 + 1] { return 800000 }
     if u >= 0 and m.against[u] == j { return 700000 }
-    let hh = m.history[rules.start_at(j) * 128 + rules.up_to(j)]
+    let hh = m.history[rules.start_at(j) * 128 + rules.to_square(j)]
     let cu = m.cu_act
     if cu >= 0 and _with(m, CONTINUATION()) {
         return hh + m.cont[cu * 1024 + _ce(p, j)] / 2
@@ -523,13 +523,13 @@ fn _score(m: Motor, p: rules.Position, j: i32, from_table: i32, ply: i32, u: i32
     return hh
 }
 
-# ¿la captura j es mala a primera vista? Una pieza que vale más que la que
-# toma, y la casilla está defendida por el rival: lo más probable es perderla.
+# is capture j bad at first sight? A piece worth more than the one it takes,
+# and the square is defended by the rival: most likely it gets lost.
 fn is_bad_capture(p: rules.Position, j: i32) -> bool {
-    if rules.corona(j) != 0 or rules.flag(j) == rules.EN_PASSANT() {
+    if rules.promotion(j) != 0 or rules.flag(j) == rules.EN_PASSANT() {
         return false
     }
-    let v = p.t[rules.up_to(j)]
+    let v = p.t[rules.to_square(j)]
     let a = p.t[rules.start_at(j)]
     if v == 0 {
         return false
@@ -539,10 +539,10 @@ fn is_bad_capture(p: rules.Position, j: i32) -> bool {
     if risks <= wins {
         return false
     }
-    return rules.attacked(p, rules.up_to(j), 1 - p.turn)
+    return rules.attacked(p, rules.to_square(j), 1 - p.turn)
 }
 
-# deja en la posición k la jugada de mayor puntaje entre las que quedan
+# leaves in position k the move with the highest score among the ones left
 fn _choose(list: Vec<i32>, scores: Vec<i32>, k: i32) {
     let mut best = k
     for i in k + 1..list.len() {
@@ -560,7 +560,7 @@ fn _choose(list: Vec<i32>, scores: Vec<i32>, k: i32) {
     }
 }
 
-fn _excluded(m: Motor, j: i32) -> bool {
+fn _excluded(m: Engine, j: i32) -> bool {
     for i in 0..m.excluded.len() {
         if m.excluded[i] == j {
             return true
@@ -582,7 +582,7 @@ fn _has_pieces(p: rules.Position) -> bool {
     return false
 }
 
-fn quiescence(m: Motor, p: rules.Position, alpha0: i32, beta: i32, ply: i32) -> i32 {
+fn quiescence(m: Engine, p: rules.Position, alpha0: i32, beta: i32, ply: i32) -> i32 {
     m.nodes = m.nodes + 1
     _time(m)
     let mut alpha = alpha0
@@ -609,10 +609,10 @@ fn quiescence(m: Motor, p: rules.Position, alpha0: i32, beta: i32, ply: i32) -> 
         }
         _choose(list, scores, k)
         let j = list[k]
-        # poda delta: ni ganando la pieza (y un poco más) se llega a alfa
+        # delta pruning: not even winning the piece (and a bit more) reaches alpha
         let mut useless = false
-        if _with(m, DELTA_PRUNING()) and rules.corona(j) == 0 {
-            let vic = p.t[rules.up_to(j)]
+        if _with(m, DELTA_PRUNING()) and rules.promotion(j) == 0 {
+            let vic = p.t[rules.to_square(j)]
             let wins = if vic == 0 { 100 } else { evaluate.piece_value(rules.kind(vic)) }
             if still + wins + 200 < alpha {
                 useless = true
@@ -635,7 +635,7 @@ fn quiescence(m: Motor, p: rules.Position, alpha0: i32, beta: i32, ply: i32) -> 
     return alpha
 }
 
-fn alphabeta(m: Motor, p: rules.Position, prof0: i32, alpha0: i32, beta0: i32, ply: i32, null_move: bool) -> i32 {
+fn alphabeta(m: Engine, p: rules.Position, plies0: i32, alpha0: i32, beta0: i32, ply: i32, null_move: bool) -> i32 {
     m.nodes = m.nodes + 1
     _time(m)
     if m.stop {
@@ -644,11 +644,11 @@ fn alphabeta(m: Motor, p: rules.Position, prof0: i32, alpha0: i32, beta0: i32, p
     let mut alpha = alpha0
     let mut beta = beta0
     if ply > 0 {
-        if p.middle >= 100 or rules.repetitions(p) >= 2 {
+        if p.halfmoves >= 100 or rules.repetitions(p) >= 2 {
             return 0
         }
-        # distancia al mate: desde aquí no se puede hacer nada mejor que un mate
-        # en la jugada siguiente, ni nada peor que recibirlo ya
+        # mate distance: from here nothing can be better than mating on the next
+        # move, nor worse than being mated right now
         if _with(m, MATE_DISTANCE()) {
             alpha = max(alpha, -MATE() + ply)
             beta = min(beta, MATE() - ply - 1)
@@ -659,23 +659,23 @@ fn alphabeta(m: Motor, p: rules.Position, prof0: i32, alpha0: i32, beta0: i32, p
     }
     let pv = beta - alpha > 1
     let check = rules.in_check(p)
-    let mut prof = prof0
+    let mut plies = plies0
     if check {
-        prof = prof + 1
+        plies = plies + 1
     }
-    if prof <= 0 or ply >= MAX_PLY() - 1 {
+    if plies <= 0 or ply >= MAX_PLY() - 1 {
         return quiescence(m, p, alpha, beta, ply)
     }
 
-    # ¿ya se sabe algo de esta posición? (en la búsqueda sin una jugada, para la
-    # extensión singular, la tabla no sirve: es la misma posición)
-    let no_j = m.sin[ply]
-    let dt = if no_j != 0 { to_u64(0) } else { _read(m, p.key_) }
+    # is anything known about this position already? (when searching without one move,
+    # for the singular extension, the table is useless: it is the same position)
+    let skipped = m.excluded_at[ply]
+    let dt = if skipped != 0 { to_u64(0) } else { _read(m, p.key_) }
     let mut from_table = 0
     if dt != 0 {
         from_table = _d_move(dt)
         let pc = _d_pc(dt)
-        if ply > 0 and pc / 4 >= prof {
+        if ply > 0 and pc / 4 >= plies {
             let v = _from_table(_d_value(dt), ply)
             let bound = pc % 4
             if bound == EXACT() { return v }
@@ -684,9 +684,9 @@ fn alphabeta(m: Motor, p: rules.Position, prof0: i32, alpha0: i32, beta0: i32, p
         }
     }
 
-    # Syzygy: solo al entrar en las tablas (tras captura o peón: medio == 0),
-    # porque cada consulta es cara; el resultado va a la tabla de transposición
-    if ply > 0 and no_j == 0 and m.tb_max > 0 and p.middle == 0 and prof >= 2 and dt == 0 and syzygy.fits(p, m.tb_max) {
+    # Syzygy: only when entering the tables (after a capture or a pawn move: halfmoves == 0),
+    # because each query is expensive; the result goes to the transposition table
+    if ply > 0 and skipped == 0 and m.tb_max > 0 and p.halfmoves == 0 and plies >= 2 and dt == 0 and syzygy.fits(p, m.tb_max) {
         let w = syzygy.wdl(p)
         if w >= 0 {
             let wins = MATE() - 2000 - ply
@@ -696,32 +696,32 @@ fn alphabeta(m: Motor, p: rules.Position, prof0: i32, alpha0: i32, beta0: i32, p
         }
     }
 
-    # sin jugada de la tabla, lo más probable es que esta rama no se haya
-    # mirado: se busca una menos (y la vuelta siguiente ya trae una buena)
-    if _with(m, REDUCTION_NO_TABLE()) and from_table == 0 and prof >= 4 and ply > 0 {
-        prof = prof - 1
+    # with no table move, this branch most likely has not been looked at:
+    # search one ply less (and the next round already brings a good one)
+    if _with(m, REDUCTION_NO_TABLE()) and from_table == 0 and plies >= 4 and ply > 0 {
+        plies = plies - 1
     }
 
-    # la evaluación de la posición quieta (sin jaque), para las podas
+    # the evaluation of the quiet position (not in check), for the prunings
     let raw_eval = if check { -INFINITE() } else { evaluate.evaluate(p, m.ev) }
     let corr_i = if _with(m, CORRECTION()) and not check { _corr_i(p) } else { -1 }
     let est = if corr_i >= 0 { max(-MATE() + 1000, min(MATE() - 1000, raw_eval + m.corr[corr_i] / 256)) } else { raw_eval }
 
-    # futilidad inversa: cerca de las hojas, si ya se está muy por encima de
-    # beta, el rival no va a dejar llegar aquí
-    if _with(m, INVERSE_FUTILITY()) and not pv and not check and ply > 0 and prof <= 6 and beta < MATE() - 1000 and beta > -MATE() + 1000 {
-        if est - m.par[0] * prof >= beta {
+    # reverse futility: near the leaves, if we are already far above beta,
+    # the rival will not let us get here
+    if _with(m, INVERSE_FUTILITY()) and not pv and not check and ply > 0 and plies <= 6 and beta < MATE() - 1000 and beta > -MATE() + 1000 {
+        if est - m.par[0] * plies >= beta {
             return est
         }
     }
 
-    # jugada nula: si aun pasando el turno el rival no alcanza, esto es tan
-    # bueno que no hace falta mirarlo entero
-    if null_move and no_j == 0 and not check and prof >= 3 and ply > 0 and _has_pieces(p) and est >= beta {
-        let reduction = if _with(m, ADAPTIVE_NULL_MOVE()) { m.par[4] + prof / max(1, m.par[5]) } else { 3 }
+    # null move: if the rival does not reach us even when we pass the turn, this is so
+    # good that there is no need to look at it in full
+    if null_move and skipped == 0 and not check and plies >= 3 and ply > 0 and _has_pieces(p) and est >= beta {
+        let reduction = if _with(m, ADAPTIVE_NULL_MOVE()) { m.par[4] + plies / max(1, m.par[5]) } else { 3 }
         rules.pass(p)
-        let v = -alphabeta(m, p, prof - reduction, -beta, -beta + 1, ply + 1, false)
-        rules.despasar(p)
+        let v = -alphabeta(m, p, plies - reduction, -beta, -beta + 1, ply + 1, false)
+        rules.unpass(p)
         if m.stop {
             return 0
         }
@@ -730,8 +730,8 @@ fn alphabeta(m: Motor, p: rules.Position, prof0: i32, alpha0: i32, beta0: i32, p
         }
     }
 
-    # ProbCut: una captura que, mirada 4 menos hondo, pasa beta + 200
-    if _with(m, PROBCUT()) and not pv and not check and no_j == 0 and ply > 0 and prof >= 5 and beta > -MATE() + 1000 and beta < MATE() - 1000 {
+    # ProbCut: a capture that, looked at 4 plies shallower, beats beta + 200
+    if _with(m, PROBCUT()) and not pv and not check and skipped == 0 and ply > 0 and plies >= 5 and beta > -MATE() + 1000 and beta < MATE() - 1000 {
         let rbeta = beta + m.par[2]
         let caps: Vec<i32> = vec_new(32)
         rules.generate(p, caps, true)
@@ -741,14 +741,14 @@ fn alphabeta(m: Motor, p: rules.Position, prof0: i32, alpha0: i32, beta0: i32, p
             if not is_bad_capture(p, c) and rules.make(p, c) {
                 let mut v = -quiescence(m, p, -rbeta, -rbeta + 1, ply + 1)
                 if v >= rbeta {
-                    v = -alphabeta(m, p, prof - 4, -rbeta, -rbeta + 1, ply + 1, true)
+                    v = -alphabeta(m, p, plies - 4, -rbeta, -rbeta + 1, ply + 1, true)
                 }
                 rules.undo(p)
                 if m.stop {
                     return 0
                 }
                 if v >= rbeta {
-                    _save(m, p.key_, c, v, prof - 3, LOWER_BOUND(), ply)
+                    _save(m, p.key_, c, v, plies - 3, LOWER_BOUND(), ply)
                     return v
                 }
             }
@@ -756,17 +756,17 @@ fn alphabeta(m: Motor, p: rules.Position, prof0: i32, alpha0: i32, beta0: i32, p
         }
     }
 
-    # extensión singular: ¿la jugada de la tabla es la única buena?
+    # singular extension: is the table move the only good one?
     let mut extender = 0
     let before_pieces = (p.bb[2] | p.bb[3] | p.bb[4] | p.bb[5] | p.bb[10] | p.bb[11] | p.bb[12] | p.bb[13]) != to_u64(0)
-    if _with(m, SINGULAR()) and no_j == 0 and ply > 0 and prof >= 8 and from_table != 0 and dt != 0 {
+    if _with(m, SINGULAR()) and skipped == 0 and ply > 0 and plies >= 8 and from_table != 0 and dt != 0 {
         let pc = _d_pc(dt)
         let vt = _from_table(_d_value(dt), ply)
-        if pc / 4 >= prof - 3 and pc % 4 != UPPER_BOUND() and vt < MATE() - 1000 and vt > -MATE() + 1000 {
-            let sb = vt - 2 * prof
-            m.sin[ply] = from_table
-            let vs = alphabeta(m, p, prof / 2, sb - 1, sb, ply, false)
-            m.sin[ply] = 0
+        if pc / 4 >= plies - 3 and pc % 4 != UPPER_BOUND() and vt < MATE() - 1000 and vt > -MATE() + 1000 {
+            let sb = vt - 2 * plies
+            m.excluded_at[ply] = from_table
+            let vs = alphabeta(m, p, plies / 2, sb - 1, sb, ply, false)
+            m.excluded_at[ply] = 0
             if m.stop {
                 return 0
             }
@@ -788,9 +788,9 @@ fn alphabeta(m: Motor, p: rules.Position, prof0: i32, alpha0: i32, beta0: i32, p
     let mut legal = 0
     let mut best = -INFINITE()
     let mut best_j = 0
-    # futilidad: cerca de las hojas, si ni con un buen margen se llega a alfa,
-    # las jugadas tranquilas (que no dan jaque) no se miran
-    let futile = _with(m, FUTILITY()) and not pv and not check and ply > 0 and prof <= 3 and alpha > -MATE() + 1000 and est + m.par[1] * prof <= alpha
+    # futility: near the leaves, if not even a good margin reaches alpha,
+    # quiet moves (that do not give check) are not looked at
+    let futile = _with(m, FUTILITY()) and not pv and not check and ply > 0 and plies <= 3 and alpha > -MATE() + 1000 and est + m.par[1] * plies <= alpha
     let mut quiets = 0
     let mut pruned = 0
     let malus = _with(m, HISTORY_MALUS())
@@ -798,20 +798,20 @@ fn alphabeta(m: Motor, p: rules.Position, prof0: i32, alpha0: i32, beta0: i32, p
     for k in 0..list.len() {
         _choose(list, scores, k)
         let j = list[k]
-        let quiet = p.t[rules.up_to(j)] == 0 and rules.corona(j) == 0 and rules.flag(j) != rules.EN_PASSANT()
+        let quiet = p.t[rules.to_square(j)] == 0 and rules.promotion(j) == 0 and rules.flag(j) != rules.EN_PASSANT()
         let ce = if cu >= 0 { _ce(p, j) } else { 0 }
-        if (ply == 0 and _excluded(m, j)) or (no_j != 0 and j == no_j) {
-            # (jugada excluida: variantes múltiples o extensión singular)
+        if (ply == 0 and _excluded(m, j)) or (skipped != 0 and j == skipped) {
+            # (excluded move: multiple variations or singular extension)
         } else if rules.make(p, j) {
-            # que la memoria vaya trayendo la entrada de la tabla del hijo
+            # let memory start fetching the child's table entry
             m.tt.prefetch(_index(m, p.key_) * 2)
             let gives_check = rules.in_check(p)
             if quiet {
                 quiets = quiets + 1
             }
-            # poda de jugadas tardías: cerca de las hojas, después de varias
-            # jugadas tranquilas, las que siguen (peor ordenadas) no se miran
-            let late = _with(m, LATE_PRUNING()) and not pv and not check and ply > 0 and prof <= 4 and quiet and not gives_check and legal > 0 and quiets > m.par[8] + prof * prof
+            # late move pruning: near the leaves, after several quiet moves,
+            # the ones that follow (worse ordered) are not looked at
+            let late = _with(m, LATE_PRUNING()) and not pv and not check and ply > 0 and plies <= 4 and quiet and not gives_check and legal > 0 and quiets > m.par[8] + plies * plies
             if (futile and quiet and not gives_check and legal > 0) or late {
                 rules.undo(p)
                 pruned = pruned + 1
@@ -819,7 +819,7 @@ fn alphabeta(m: Motor, p: rules.Position, prof0: i32, alpha0: i32, beta0: i32, p
             legal = legal + 1
             let mut v = 0
             let mut ext_p = 0
-            if not quiet and ply < 2 * prof + 8 and _with(m, PAWN_ENDGAME()) {
+            if not quiet and ply < 2 * plies + 8 and _with(m, PAWN_ENDGAME()) {
                 let piece_art = p.bb[2] | p.bb[3] | p.bb[4] | p.bb[5] | p.bb[10] | p.bb[11] | p.bb[12] | p.bb[13]
                 if piece_art == to_u64(0) and before_pieces {
                     ext_p = 6
@@ -827,26 +827,26 @@ fn alphabeta(m: Motor, p: rules.Position, prof0: i32, alpha0: i32, beta0: i32, p
             }
             if legal == 1 {
                 let ext = if j == extender { 1 } else { 0 }
-                v = -alphabeta(m, p, prof - 1 + max(ext, ext_p), -beta, -alpha, ply + 1, true)
+                v = -alphabeta(m, p, plies - 1 + max(ext, ext_p), -beta, -alpha, ply + 1, true)
             } else {
-                # las jugadas tardías y tranquilas se miran primero menos hondo
+                # late quiet moves are first looked at shallower
                 let mut r = 0
-                if legal > 3 and prof >= 3 and quiet and not check and not gives_check {
+                if legal > 3 and plies >= 3 and quiet and not check and not gives_check {
                     if _with(m, LOG_REDUCTION()) {
-                        r = m.lmr[min(prof, 63) * 64 + min(legal, 63)]
+                        r = m.lmr[min(plies, 63) * 64 + min(legal, 63)]
                         if pv { r = r - 1 }
                         if j == m.killers[ply * 2] or j == m.killers[ply * 2 + 1] { r = r - 1 }
                         if _with(m, HISTORY_REDUCTION()) {
-                            r = r - m.history[rules.start_at(j) * 128 + rules.up_to(j)] / 5000
+                            r = r - m.history[rules.start_at(j) * 128 + rules.to_square(j)] / 5000
                         }
-                        r = max(0, min(r, prof - 2))
+                        r = max(0, min(r, plies - 2))
                     } else {
                         r = if legal > 8 { 2 } else { 1 }
                     }
                 }
-                v = -alphabeta(m, p, prof - 1 - r + ext_p, -alpha - 1, -alpha, ply + 1, true)
+                v = -alphabeta(m, p, plies - 1 - r + ext_p, -alpha - 1, -alpha, ply + 1, true)
                 if v > alpha and (r > 0 or v < beta) {
-                    v = -alphabeta(m, p, prof - 1 + ext_p, -beta, -alpha, ply + 1, true)
+                    v = -alphabeta(m, p, plies - 1 + ext_p, -beta, -alpha, ply + 1, true)
                 }
             }
             rules.undo(p)
@@ -870,30 +870,30 @@ fn alphabeta(m: Motor, p: rules.Position, prof0: i32, alpha0: i32, beta0: i32, p
                         m.killers[ply * 2 + 1] = m.killers[ply * 2]
                         m.killers[ply * 2] = j
                     }
-                    let h = rules.start_at(j) * 128 + rules.up_to(j)
+                    let h = rules.start_at(j) * 128 + rules.to_square(j)
                     if malus {
-                        let b = min(16 * prof * prof + 32, 4000)
+                        let b = min(16 * plies * plies + 32, 4000)
                         _history(m, h, b)
                         if cu >= 0 { _cont(m, cu * 1024 + ce, b) }
                         let mut q = 0
                         while q < tried.len() {
                             let o = tried[q]
-                            _history(m, rules.start_at(o) * 128 + rules.up_to(o), -b)
+                            _history(m, rules.start_at(o) * 128 + rules.to_square(o), -b)
                             let oc = tried[q + 1]
                             if cu >= 0 and oc >= 0 { _cont(m, cu * 1024 + oc, -b) }
                             q = q + 2
                         }
                     } else {
-                        m.history[h] = min(m.history[h] + prof * prof, 600000)
+                        m.history[h] = min(m.history[h] + plies * plies, 600000)
                     }
                     if _with(m, COUNTERMOVE()) {
                         let u = _last(p)
                         if u >= 0 { m.against[u] = j }
                     }
                 }
-                if no_j == 0 { _save(m, p.key_, j, alpha, prof, LOWER_BOUND(), ply) }
+                if skipped == 0 { _save(m, p.key_, j, alpha, plies, LOWER_BOUND(), ply) }
                 if corr_i >= 0 and quiet and alpha > est and alpha < MATE() - 1000 {
-                    _correct(m, corr_i, alpha - raw_eval, prof)
+                    _correct(m, corr_i, alpha - raw_eval, plies)
                 }
                 return alpha
             }
@@ -901,43 +901,43 @@ fn alphabeta(m: Motor, p: rules.Position, prof0: i32, alpha0: i32, beta0: i32, p
         }
     }
     if legal == 0 {
-        # todas podadas (hay jugadas, pero ninguna llega a alfa)
+        # all pruned (there are moves, but none reaches alpha)
         if pruned > 0 {
             return alpha
         }
         return if check { -MATE() + ply } else { 0 }
     }
     let bound = if best > alpha0 { EXACT() } else { UPPER_BOUND() }
-    if no_j == 0 { _save(m, p.key_, best_j, best, prof, bound, ply) }
+    if skipped == 0 { _save(m, p.key_, best_j, best, plies, bound, ply) }
     if corr_i >= 0 and best > -MATE() + 1000 and best < MATE() - 1000 {
-        let calm = best_j == 0 or p.t[rules.up_to(best_j)] == 0
+        let calm = best_j == 0 or p.t[rules.to_square(best_j)] == 0
         if calm and (bound == EXACT() or best < est) {
-            _correct(m, corr_i, best - raw_eval, prof)
+            _correct(m, corr_i, best - raw_eval, plies)
         }
     }
     return best
 }
 
-# la corrección se acerca a lo que vio la búsqueda (más cuanto más hondo)
-fn _correct(m: Motor, i: i32, dif: i32, prof: i32) {
-    let w = min(prof + 1, 16)
+# the correction moves towards what the search saw (more when deeper)
+fn _correct(m: Engine, i: i32, dif: i32, plies: i32) {
+    let w = min(plies + 1, 16)
     let d = max(-4000, min(4000, dif)) * 256
     let x = (m.corr[i] * (256 - w) + d * w) / 256
     m.corr[i] = max(-64 * 256, min(64 * 256, x))
 }
 
-# las jugadas de la línea que espera el motor (como números), desde `first`
-# siguiendo la tabla de posiciones
-fn pv_line(m: Motor, p: rules.Position, first: i32, length: i32) -> Vec<i32> {
+# the moves of the line the engine expects (as numbers), from `first`
+# on, following the position table
+fn pv_line(m: Engine, p: rules.Position, first: i32, length: i32) -> Vec<i32> {
     let r: Vec<i32> = vec_new()
     let mut j = first
     while j != 0 and r.len() < length {
         let ls = rules.legal(p)
-        let mut es_legal = false
+        let mut is_legal = false
         for i in 0..ls.len() {
-            if ls[i] == j { es_legal = true }
+            if ls[i] == j { is_legal = true }
         }
-        if not es_legal or not rules.make(p, j) {
+        if not is_legal or not rules.make(p, j) {
             j = 0
         } else {
             r.push(j)
@@ -950,28 +950,28 @@ fn pv_line(m: Motor, p: rules.Position, first: i32, length: i32) -> Vec<i32> {
     return r
 }
 
-# índice en la tabla (para quien arme su propia búsqueda, como el analizador)
-fn index(m: Motor, z: u64) -> i32 {
+# index in the table (for whoever builds their own search, like the analyser)
+fn index(m: Engine, z: u64) -> i32 {
     return _index(m, z)
 }
 
-# la jugada guardada en la tabla para la clave z, o 0
-fn table_move(m: Motor, z: u64) -> i32 {
+# the move stored in the table for key z, or 0
+fn table_move(m: Engine, z: u64) -> i32 {
     return _d_move(_read(m, z))
 }
 
-# la línea que espera el motor, siguiendo la tabla desde la posición
-fn _line(m: Motor, p: rules.Position, first: i32) -> str {
+# the line the engine expects, following the table from the position
+fn _line(m: Engine, p: rules.Position, first: i32) -> str {
     let mut s = ""
     let mut done = 0
     let mut j = first
     while j != 0 and done < 12 {
         let ls = rules.legal(p)
-        let mut es_legal = false
+        let mut is_legal = false
         for i in 0..ls.len() {
-            if ls[i] == j { es_legal = true }
+            if ls[i] == j { is_legal = true }
         }
-        if not es_legal or not rules.make(p, j) {
+        if not is_legal or not rules.make(p, j) {
             j = 0
         } else {
             s = s + rules.uci_text(j) + " "
@@ -985,16 +985,16 @@ fn _line(m: Motor, p: rules.Position, first: i32) -> str {
     return s
 }
 
-# Busca la mejor jugada para la posición, hasta `prof_max` jugadas o
-# `seconds`, lo que pase primero. La posición queda como estaba.
-fn think(m: Motor, p: rules.Position, prof_max: i32, seconds: f64) -> GameResult {
+# Searches the best move for the position, up to `prof_max` plies or
+# `seconds`, whichever comes first. The position is left as it was.
+fn think(m: Engine, p: rules.Position, plies_limit: i32, seconds: f64) -> GameResult {
     if m.threads > 1 and m.helpers.len() > 0 and m.excluded.len() == 0 {
-        return _think_lazy(m, p, prof_max, seconds)
+        return _think_lazy(m, p, plies_limit, seconds)
     }
-    return _think_alone(m, p, prof_max, seconds)
+    return _think_alone(m, p, plies_limit, seconds)
 }
 
-fn _think_alone(m: Motor, p: rules.Position, prof_max: i32, seconds: f64) -> GameResult {
+fn _think_alone(m: Engine, p: rules.Position, plies_limit: i32, seconds: f64) -> GameResult {
     m.start = now()
     m.limit_ = seconds
     m.stop = false
@@ -1012,12 +1012,12 @@ fn _think_alone(m: Motor, p: rules.Position, prof_max: i32, seconds: f64) -> Gam
     }
     let mut d = 1
     let mut stable = 0
-    while d <= min(prof_max, MAX_PLY() - 2) and not m.stop {
+    while d <= min(plies_limit, MAX_PLY() - 2) and not m.stop {
         let before = r.move
         let mut v = 0
         if _with(m, ASPIRATION()) and d >= 5 and r.value < MATE() - 1000 and r.value > -MATE() + 1000 {
-            # ventana de aspiración: primero cerca del valor anterior; si se
-            # sale, se agranda hacia ese lado y se vuelve a buscar
+            # aspiration window: first near the previous value; if it falls outside,
+            # it is widened towards that side and searched again
             let mut delta = max(5, m.par[3])
             let mut a = r.value - delta
             let mut b = r.value + delta
@@ -1054,16 +1054,16 @@ fn _think_alone(m: Motor, p: rules.Position, prof_max: i32, seconds: f64) -> Gam
                 m.info.send("info depth " + to_str(d) + " score " + uci_value_text(v) + " nodes " + to_str(m.nodes) +
                             " nps " + to_str(nps) + " time " + to_str(ms) + " pv " + _line(m, p, r.move))
             }
-            # con un mate seguro (la búsqueda ya cubre todo el mate) no sigue,
-            # salvo en go infinite
-            if (v > MATE() - 1000 or v < -MATE() + 1000) and prof_max < 1000 and d >= 2 * (MATE() - abs(v)) + 4 {
+            # with a certain mate (the search already covers all of it) it does not go on,
+            # except in go infinite
+            if (v > MATE() - 1000 or v < -MATE() + 1000) and plies_limit < 1000 and d >= 2 * (MATE() - abs(v)) + 4 {
                 m.stop = true
             }
-            # límite de nodos (para etiquetar): la profundidad terminada vale
+            # node limit (for labelling): the finished depth is the one that counts
             if m.node_limit > to_i64(0) and m.nodes >= m.node_limit {
                 m.stop = true
             }
-            # el reloj flexible: si la mejor no cambia, alcanza con menos
+            # the flexible clock: if the best move does not change, less is enough
             if m.soft > 0.0 and d >= 6 {
                 stable = if r.move == before { stable + 1 } else { 0 }
                 let f = if stable >= 6 { 0.45 } else if stable >= 3 { 0.7 } else if stable == 0 { 1.6 } else { 1.0 }
@@ -1081,24 +1081,24 @@ fn _think_alone(m: Motor, p: rules.Position, prof_max: i32, seconds: f64) -> Gam
 }
 
 # ---- Lazy SMP ----
-# Las ayudantes buscan la misma posición sobre la misma tabla (la mitad, una
-# profundidad adelante). Al terminar la principal, se las para y se espera.
+# The helpers search the same position over the same table (half of them one
+# depth ahead). When the main one finishes, they are stopped and waited for.
 
-fn _think_lazy(m: Motor, p: rules.Position, prof_max: i32, seconds: f64) -> GameResult {
+fn _think_lazy(m: Engine, p: rules.Position, plies_limit: i32, seconds: f64) -> GameResult {
     m.request = m.request + 1
     let id = m.request
-    let fen = rules.a_fen(p)
+    let fen = rules.to_fen(p)
     let n = m.stops_h.len()
     for i in 0..n {
         let cl: Vec<u64> = vec_new()
         for k in 0..p.keys.len() { cl.push(p.keys[k]) }
         match m.tasks_h.get(i) {
-            Some(c) => { c.send(JobSlot { id: id, fen: "" + fen, keys: cl, prof: prof_max, seconds: seconds + 1.0,
-                              mode: m.ev.mode, settings: m.settings, red: "" + m.ev.nn_path, par: _copy_param(m.par), tb: m.tb_max }) }
+            Some(c) => { c.send(JobSlot { id: id, fen: "" + fen, keys: cl, plies: plies_limit, seconds: seconds + 1.0,
+                              mode: m.ev.mode, settings: m.settings, net: "" + m.ev.nn_path, par: _copy_param(m.par), tb: m.tb_max }) }
             None => {}
         }
     }
-    let r = _think_alone(m, p, prof_max, seconds)
+    let r = _think_alone(m, p, plies_limit, seconds)
     for i in 0..n {
         match m.stops_h.get(i) {
             Some(c) => { c.send(id) }
@@ -1130,10 +1130,10 @@ task lazy(k: i32, tt: Shared, size: i32, net_path: str, tasks: Chan<JobSlot>, re
     let p = rules.initial()
     let mut done = 0
     while let Some(t) = tasks.recv() {
-        rules.fen_en(p, t.fen)
+        rules.set_fen(p, t.fen)
         for i in 0..t.keys.len() { p.keys.push(t.keys[i]) }
         m.ev.mode = t.mode
-        if t.red != m.ev.nn_path { evaluate.set_nnue_net(m.ev, t.red) }
+        if t.net != m.ev.nn_path { evaluate.set_nnue_net(m.ev, t.net) }
         put_settings(m, t.settings)
         set_param(m, t.par)
         m.tb_max = t.tb
@@ -1146,11 +1146,11 @@ task lazy(k: i32, tt: Shared, size: i32, net_path: str, tasks: Chan<JobSlot>, re
             m.killers[i] = 0
         }
         let mut d = 1 + (k % 2)
-        while d <= min(t.prof, MAX_PLY() - 2) and not m.stop {
+        while d <= min(t.plies, MAX_PLY() - 2) and not m.stop {
             alphabeta(m, p, d, -INFINITE(), INFINITE(), 0, false)
             d = d + 1
         }
-        # si terminó antes de que la paren (profundidad máxima), espera el "para"
+        # if it finished before being stopped (maximum depth), wait for the stop
         while not m.stop {
             match stop_rule.recv() {
                 Some(x) => { if x == t.id { m.stop = true } }
@@ -1164,10 +1164,10 @@ task lazy(k: i32, tt: Shared, size: i32, net_path: str, tasks: Chan<JobSlot>, re
     return done
 }
 
-# ---- varias regiones ---------------------------------------------------------------------
+# ---- several regions ---------------------------------------------------------------------
 
-# Un ayudante: su motor en su región; recibe trabajos y manda lo que sabe
-# después de cada profundidad.
+# A helper: its engine in its region; it receives jobs and sends what it knows
+# after each depth.
 task helper(net_path: str, mb: i32, jobs: Chan<Job>, partial: Chan<Partial>, stops: Chan<i32>) -> i32 {
     let ev = evaluate.evaluator()
     let mut has_net = false
@@ -1208,14 +1208,14 @@ fn _is(v: Vec<i32>, j: i32) -> bool {
     return false
 }
 
-fn _work(m: Motor, t: Job, partial: Chan<Partial>) {
+fn _work(m: Engine, t: Job, partial: Chan<Partial>) {
     let p = t.pos
     m.job_id = t.id
     m.start = now()
     m.limit_ = t.seconds
     m.stop = false
     m.nodes = 0
-    # un "para" de este pedido que llegó antes de empezar (los viejos se botan)
+    # a stop for this request that came before starting (old ones are dropped)
     let mut read = true
     while read {
         match m.halt.try_recv() {
@@ -1231,7 +1231,7 @@ fn _work(m: Motor, t: Job, partial: Chan<Partial>) {
     for i in 0..m.killers.len() {
         m.killers[i] = 0
     }
-    # solo esta jugada en la raíz
+    # only this move at the root
     m.excluded = vec_new()
     let ls = rules.legal(p)
     for i in 0..ls.len() {
@@ -1242,7 +1242,7 @@ fn _work(m: Motor, t: Job, partial: Chan<Partial>) {
     let mut v = 0
     let mut line = ""
     if not m.stop {
-        v = alphabeta(m, p, t.prof, t.alpha, t.beta, 0, false)
+        v = alphabeta(m, p, t.plies, t.alpha, t.beta, 0, false)
         if not m.stop {
             line = _line(m, p, t.move)
         }
@@ -1252,38 +1252,38 @@ fn _work(m: Motor, t: Job, partial: Chan<Partial>) {
     partial.send(Partial { id: t.id, part: t.part, value: v, nodes: m.nodes, line: line, complete: not m.stop })
 }
 
-# lo que se sabe de cada jugada de la raíz en la profundidad que se está buscando
+# what is known of each root move at the depth being searched
 fn WAITS() -> i32 { return 0 }
 fn IN_FLIGHT() -> i32 { return 1 }
 fn SOLVED() -> i32 { return 2 }
-# lo que hay que preguntarle a una jugada en espera
+# what has to be asked of a waiting move
 fn NULL_MOVE() -> i32 { return 0 }
 fn WHOLE() -> i32 { return 1 }
-# (y si todavía no se sabe la mejor: guarda el resultado para después)
+# (and if the best is not known yet: keep the result for later)
 fn DROPS() -> i32 { return 2 }
 fn HIGH() -> i32 { return 3 }
 
-fn _send(m: Motor, p: rules.Position, id: i32, k: i32, j: i32, prof: i32, alpha: i32, beta: i32, remain: f64) {
-    m.jobs.send(Job { id: id, part: k, pos: rules.copy(p), move: j, prof: prof, alpha: alpha, beta: beta,
+fn _send(m: Engine, p: rules.Position, id: i32, k: i32, j: i32, plies: i32, alpha: i32, beta: i32, remain: f64) {
+    m.jobs.send(Job { id: id, part: k, pos: rules.copy(p), move: j, plies: plies, alpha: alpha, beta: beta,
                               seconds: max(remain, 0.001), mode: m.ev.mode, reload: m.new_net })
 }
 
-fn _stop_all(m: Motor, id: i32, how_many_: i32) {
+fn _stop_all(m: Engine, id: i32, how_many_: i32) {
     for x in 0..how_many_ {
         m.stops.send(id)
     }
 }
 
-fn _think_shared(m: Motor, p: rules.Position, prof_max: i32, seconds: f64) -> GameResult {
+fn _think_shared(m: Engine, p: rules.Position, plies_limit: i32, seconds: f64) -> GameResult {
     let start = now()
-    # las primeras profundidades, solo (son instantáneas): dan la mejor jugada
-    # para empezar y llenan la tabla para ordenar
-    let r = _think_alone(m, p, min(prof_max, 4), seconds)
+    # the first depths, alone (they are instant): they give the best move
+    # to start with and fill the table for the ordering
+    let r = _think_alone(m, p, min(plies_limit, 4), seconds)
     let mut stopped = m.stop
-    if stopped or r.depth < 4 or r.depth >= prof_max or r.value > MATE() - 1000 or r.value < -MATE() + 1000 {
+    if stopped or r.depth < 4 or r.depth >= plies_limit or r.value > MATE() - 1000 or r.value < -MATE() + 1000 {
         return r
     }
-    # el orden de la raíz: la mejor de la vuelta anterior primero
+    # the order of the root: the best of the previous round first
     let list = rules.legal(p)
     let scores: Vec<i32> = vec_new()
     let u = if _with(m, COUNTERMOVE()) { _last(p) } else { -1 }
@@ -1310,10 +1310,10 @@ fn _think_shared(m: Motor, p: rules.Position, prof_max: i32, seconds: f64) -> Ga
     let id = m.request
     let mut d = r.depth + 1
     let mut follow = true
-    while follow and d <= min(prof_max, MAX_PLY() - 2) {
+    while follow and d <= min(plies_limit, MAX_PLY() - 2) {
         let previous = r.value
-        # la primera, entera; las otras, con ventana nula contra el valor de la
-        # vuelta anterior (adivinando que la primera va a dar algo parecido)
+        # the first one, in full; the others, with a null window against the value of the
+        # previous round (guessing that the first one will give something similar)
         let mut best_k = -1
         let mut best_v = -INFINITE()
         let mut line = ""
@@ -1331,7 +1331,7 @@ fn _think_shared(m: Motor, p: rules.Position, prof_max: i32, seconds: f64) -> Ga
         in_flight = 1
         let mut incomplete = false
         while solved < n and not incomplete {
-            # mandar lo que espera, mientras haya ayudantes libres
+            # send what is waiting, while there are free helpers
             let mut k = 1
             while k < n and in_flight < m.threads {
                 if state[k] == WAITS() and (first or asks[k] == NULL_MOVE()) and asks[k] != DROPS() and asks[k] != HIGH() {
@@ -1339,8 +1339,8 @@ fn _think_shared(m: Motor, p: rules.Position, prof_max: i32, seconds: f64) -> Ga
                     if asks[k] == NULL_MOVE() {
                         bound[k] = b
                         window_b[k] = b + 1
-                        # desde la raíz se busca con el signo del que mueve: la
-                        # jugada se hace adentro, así que la ventana va tal cual
+                        # from the root, the search uses the sign of the side to move: the
+                        # move is made inside, so the window goes as it is
                         _send(m, p, id, k, list[k], d, b, b + 1, seconds - (now() - start))
                     } else {
                         bound[k] = b
@@ -1352,7 +1352,7 @@ fn _think_shared(m: Motor, p: rules.Position, prof_max: i32, seconds: f64) -> Ga
                 }
                 k = k + 1
             }
-            # esperar un resultado
+            # wait for a result
             match m.partial.try_recv() {
                 Some(pc) => {
                     if pc.id == id {
@@ -1368,7 +1368,7 @@ fn _think_shared(m: Motor, p: rules.Position, prof_max: i32, seconds: f64) -> Ga
                             first = true
                             state[0] = SOLVED()
                             solved = solved + 1
-                            # lo que llegó antes de saber la mejor
+                            # what arrived before the best one was known
                             for x in 1..n {
                                 if state[x] == WAITS() and asks[x] == DROPS() {
                                     if bound[x] <= best_v {
@@ -1384,7 +1384,7 @@ fn _think_shared(m: Motor, p: rules.Position, prof_max: i32, seconds: f64) -> Ga
                         } else {
                             let v = pc.value
                             if v <= bound[k2] {
-                                # no es mejor que la cota
+                                # it is not better than the bound
                                 if not first {
                                     state[k2] = WAITS()
                                     asks[k2] = DROPS()
@@ -1396,16 +1396,16 @@ fn _think_shared(m: Motor, p: rules.Position, prof_max: i32, seconds: f64) -> Ga
                                     asks[k2] = NULL_MOVE()
                                 }
                             } else if v >= window_b[k2] {
-                                # puede ser mejor: hay que buscarla entera
+                                # it may be better: it has to be searched in full
                                 state[k2] = WAITS()
                                 asks[k2] = if first { WHOLE() } else { HIGH() }
                                 if window_b[k2] == INFINITE() {
-                                    # (con ventana entera arriba no puede pasar)
+                                    # (with a full window above this cannot happen)
                                     state[k2] = SOLVED()
                                     solved = solved + 1
                                 }
                             } else {
-                                # el valor exacto
+                                # the exact value
                                 state[k2] = SOLVED()
                                 solved = solved + 1
                                 if first and v > best_v {
@@ -1413,8 +1413,8 @@ fn _think_shared(m: Motor, p: rules.Position, prof_max: i32, seconds: f64) -> Ga
                                     best_k = k2
                                     line = pc.line
                                 } else if not first {
-                                    # se sabe exacto pero falta la primera:
-                                    # se vuelve a mirar cuando se sepa
+                                    # known exactly, but the first one is missing:
+                                    # look at it again when it is known
                                     state[k2] = WAITS()
                                     asks[k2] = HIGH()
                                     solved = solved - 1
@@ -1438,7 +1438,7 @@ fn _think_shared(m: Motor, p: rules.Position, prof_max: i32, seconds: f64) -> Ga
             }
         }
         if incomplete {
-            # se para todo lo que está en vuelo y se espera que vuelva
+            # stop everything in flight and wait for it to come back
             stopped = true
             follow = false
             let mut turns = 0
@@ -1457,7 +1457,7 @@ fn _think_shared(m: Motor, p: rules.Position, prof_max: i32, seconds: f64) -> Ga
                     None => { sleep(0.001) }
                 }
             }
-            # si la primera alcanzó a terminar y otra resultó mejor, se usa
+            # if the first one managed to finish and another turned out better, it is used
             if first and best_k > 0 {
                 r.move = list[best_k]
                 r.value = best_v
@@ -1468,7 +1468,7 @@ fn _think_shared(m: Motor, p: rules.Position, prof_max: i32, seconds: f64) -> Ga
             r.value = best_v
             r.line = line
             r.depth = d
-            # la nueva mejor pasa adelante (las demás quedan en su orden)
+            # the new best goes to the front (the others keep their order)
             if best_k > 0 {
                 let j = list[best_k]
                 let mut x = best_k
@@ -1484,11 +1484,11 @@ fn _think_shared(m: Motor, p: rules.Position, prof_max: i32, seconds: f64) -> Ga
                 m.info.send("info depth " + to_str(d) + " score " + uci_value_text(r.value) + " nodes " + to_str(total) +
                             " nps " + to_str(nps) + " time " + to_str(ms) + " pv " + r.line)
             }
-            if (r.value > MATE() - 1000 or r.value < -MATE() + 1000) and prof_max < 1000 {
+            if (r.value > MATE() - 1000 or r.value < -MATE() + 1000) and plies_limit < 1000 {
                 follow = false
             }
-            # si no alcanza el tiempo para otra vuelta (tarda varias veces la
-            # anterior), mejor no empezarla
+            # if there is no time for another round (it takes several times the
+            # previous one), better not to start it
             d = d + 1
         }
     }
@@ -1505,7 +1505,7 @@ fn uci_text(j: i32) -> str {
     return rules.uci_text(j) + " "
 }
 
-# el valor como lo pide UCI: "cp 25" o "mate 3" (negativo si recibe mate)
+# the value as UCI wants it: "cp 25" or "mate 3" (negative if getting mated)
 fn uci_value_text(v: i32) -> str {
     if v > MATE() - 1000 {
         return "mate " + to_str((MATE() - v + 1) / 2)
@@ -1516,13 +1516,13 @@ fn uci_value_text(v: i32) -> str {
     return "cp " + to_str(v)
 }
 
-# el valor como texto: "+1.25" o "mate en 3"
+# the value as text: "+1.25" or "mate in 3"
 fn value_text(v: i32) -> str {
     if v > MATE() - 1000 {
-        return "mate en " + to_str((MATE() - v + 1) / 2)
+        return "mate in " + to_str((MATE() - v + 1) / 2)
     }
     if v < -MATE() + 1000 {
-        return "recibe mate en " + to_str((MATE() + v + 1) / 2)
+        return "getting mated in " + to_str((MATE() + v + 1) / 2)
     }
     let sign = if v >= 0 { "+" } else { "-" }
     let a = abs(v)

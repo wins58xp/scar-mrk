@@ -15,7 +15,8 @@ A UCI chess engine written entirely in SCAR, my own programming language
 - NNUE 768 -> 256x2 -> 1 with 4 king buckets, integer inference with AVX2.
 - **The network is 100% own:** trained only on Scar Mrk's own self-play games and
   its own evaluations. No evaluations from other engines.
-- The internal opening book is off by default (`UsarLibro`).
+- The internal opening book is off by default (`UseBook`; in release 0.1.1, `UsarLibro`).
+  The options had Spanish names up to 0.1.1; those names are still accepted.
 
 ## Download
 

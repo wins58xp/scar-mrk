@@ -1,25 +1,25 @@
-# Reglas: tablero 0x88 (casilla = fila * 16 + columna; fuera si c & 0x88),
-# piezas tipo | color * 8, jugadas legales, hacer y deshacer, FEN, SAN, fin de
-# partida y clave Zobrist incremental.
+# Rules: 0x88 board (square = rank * 16 + file; outside if c & 0x88),
+# pieces kind | colour * 8, legal moves, make and unmake, FEN, SAN, end of
+# the game and incremental Zobrist key.
 use "text"
 
-fn PEON() -> i32 { return 1 }
-fn CABALLO() -> i32 { return 2 }
+fn PAWN() -> i32 { return 1 }
+fn KNIGHT() -> i32 { return 2 }
 fn BISHOP() -> i32 { return 3 }
-fn TOWER() -> i32 { return 4 }
-fn DAMA() -> i32 { return 5 }
+fn ROOK() -> i32 { return 4 }
+fn QUEEN() -> i32 { return 5 }
 fn KING() -> i32 { return 6 }
 
 fn WHITE() -> i32 { return 0 }
 fn BLACK() -> i32 { return 1 }
 
-# banderas de una jugada
+# flags of a move
 fn NORMAL() -> i32 { return 0 }
 fn EN_PASSANT() -> i32 { return 1 }
 fn CASTLING() -> i32 { return 2 }
 fn DOUBLE() -> i32 { return 3 }
 
-# cómo terminó (o no) una partida
+# how a game ended (or not)
 fn IN_PLAY() -> i32 { return 0 }
 fn MATE() -> i32 { return 1 }
 fn STALEMATE() -> i32 { return 2 }
@@ -36,69 +36,69 @@ fn outside(c: i32) -> bool { return (c & 0x88) != 0 }
 fn row_of(c: i32) -> i32 { return c >> 4 }
 fn column_of(c: i32) -> i32 { return c & 7 }
 fn square(f: i32, col: i32) -> i32 { return f * 16 + col }
-# de 0..63 (a1 = 0, h8 = 63) a 0x88 y de vuelta
+# from 0..63 (a1 = 0, h8 = 63) to 0x88 and back
 fn de64(i: i32) -> i32 { return (i >> 3) * 16 + (i & 7) }
 fn a64(c: i32) -> i32 { return (c >> 4) * 8 + (c & 7) }
 
-# ---- jugadas ---------------------------------------------------------------------
+# ---- moves ---------------------------------------------------------------------
 
-# una jugada en un i32: desde (7 bits), hasta (7), coronación (3: tipo o 0),
-# bandera (2)
-fn move(start_at: i32, up_to: i32, corona: i32, flag: i32) -> i32 {
-    return start_at | (up_to << 7) | (corona << 14) | (flag << 17)
+# a move in an i32: from (7 bits), to (7), promotion (3: kind or 0),
+# flag (2)
+fn move(start_at: i32, to_square: i32, promotion: i32, flag: i32) -> i32 {
+    return start_at | (to_square << 7) | (promotion << 14) | (flag << 17)
 }
 fn start_at(m: i32) -> i32 { return m & 127 }
-fn up_to(m: i32) -> i32 { return (m >> 7) & 127 }
-fn corona(m: i32) -> i32 { return (m >> 14) & 7 }
+fn to_square(m: i32) -> i32 { return (m >> 7) & 127 }
+fn promotion(m: i32) -> i32 { return (m >> 14) & 7 }
 fn flag(m: i32) -> i32 { return (m >> 17) & 3 }
 
-# ---- la posición ----------------------------------------------------------------
+# ---- the position ----------------------------------------------------------------
 
 struct Position {
     t: Vec<i32>
     turn: i32
-    # 1 = O-O blancas, 2 = O-O-O blancas, 4 = O-O negras, 8 = O-O-O negras
+    # 1 = white O-O, 2 = white O-O-O, 4 = black O-O, 8 = black O-O-O
     castling: i32
-    # la casilla donde se puede capturar al paso, o -1
+    # the square where en passant is possible, or -1
     en_passant: i32
-    # jugadas desde la última captura o movida de peón (regla de 50)
-    middle: i32
+    # moves since the last capture or pawn move (50-move rule)
+    halfmoves: i32
     number: i32
     kings: Vec<i32>
     key_: u64
-    # para deshacer: lo que había antes de cada jugada hecha
+    # to unmake: what there was before each move
     done: Vec<i32>
     before: Vec<i32>
     keys: Vec<u64>
-    # bitboards (casillas de 0 a 63, a1 = bit 0): bb[pieza] con las casillas de
-    # esa pieza, bb[0] las blancas y bb[8] las negras. Se mantienen junto a t.
+    # bitboards (squares 0 to 63, a1 = bit 0): bb[piece] with the squares of
+    # that piece, bb[0] the white ones and bb[8] the black ones. Kept in step with t.
     bb: Vec<u64>
-    # tablas de ataques (ver _bit_tables): caballo, rey, peón, rayos
+    # attack tables (see _bit_tables): knight, king, pawn, rays
     tab: Vec<u64>
-    # para las tablas mágicas: mi[k] dónde empieza la tabla de k, mi[128 + k]
-    # cuánto correr (k = s para torres, 64 + s para alfiles)
+    # for the magic tables: mi[k] where the table of k begins, mi[128 + k]
+    # how much to shift (k = s for rooks, 64 + s for bishops)
     mi: Vec<i32>
-    # evaluación incremental (evaluar.preparar): pst por pieza y casilla, mg y eg
-    # acumulados; pst_show 0: sin armar
+    # incremental evaluation (evaluate.prepare): pst per piece and square, mg and eg
+    # accumulated; pst_show 0: not built
     pst: Vec<i32>
     pst_show: i32
     mg: i32
     eg: i32
-    # NNUE (nnue.preparar): copia de la primera capa y un acumulador por bando
+    # NNUE (nnue.prepare): a copy of the first layer and one accumulator per side
     nn_w1: Vec<i16>
     acc: Vec<i16>
     nn_h: i32
     nn_show: i32
-    # pila de acumuladores: hacer anota qué cambió, deshacer baja; se calcula
-    # recién al evaluar (nnue.valor)
+    # stack of accumulators: make notes what changed, unmake goes down; it is only
+    # computed when evaluating (nnue.value)
     nn_k: i32
     nn_ready: Vec<i32>
-    nn_camb: Vec<i32>
-    nn_ncamb: Vec<i32>
+    nn_changes: Vec<i32>
+    nn_nchanges: Vec<i32>
     nn_record: bool
-    # buckets por rey: cuántos, el de cada bando por lugar, y si hay que rearmar
+    # king buckets: how many, the one of each side per slot, and whether to rebuild
     nn_nb: i32
-    nn_cub: Vec<i32>
+    nn_buckets: Vec<i32>
     nn_redo: Vec<i32>
 }
 
@@ -109,35 +109,35 @@ fn empty() -> Position {
     }
     let bb: Vec<u64> = vec_new(15)
     for i in 0..15 { bb.push(0) }
-    return Position { t: t, turn: 0, castling: 0, en_passant: -1, middle: 0, number: 1, kings: [-1, -1],
+    return Position { t: t, turn: 0, castling: 0, en_passant: -1, halfmoves: 0, number: 1, kings: [-1, -1],
                       key_: 0, done: vec_new(), before: vec_new(), keys: vec_new(), bb: bb, tab: _bit_tables(), mi: _magics_i(), pst: vec_new(), pst_show: 0, mg: 0, eg: 0,
                       nn_w1: vec_new(), acc: vec_new(), nn_h: 0, nn_show: 0,
-                      nn_k: 0, nn_ready: vec_new(), nn_camb: vec_new(), nn_ncamb: vec_new(), nn_record: true,
-                      nn_nb: 1, nn_cub: vec_new(), nn_redo: vec_new() }
+                      nn_k: 0, nn_ready: vec_new(), nn_changes: vec_new(), nn_nchanges: vec_new(), nn_record: true,
+                      nn_nb: 1, nn_buckets: vec_new(), nn_redo: vec_new() }
 }
 
 # ---- bitboards ----
-# un u64 por pieza: el bit s en 1 si la pieza está en s
+# one u64 per piece: bit s is 1 if the piece is on s
 
-fn T_CABALLO() -> i32 { return 0 }
+fn T_KNIGHT() -> i32 { return 0 }
 fn T_KING() -> i32 { return 64 }
-# peón: 128 + color * 64 + s = las casillas que ataca un peón de ese color en s
-fn T_PEON() -> i32 { return 128 }
-# rayos: 256 + dir * 64 + s, dir de 0 a 7 (ver _df/_dc); 0, 1, 4 y 6 suben
+# pawn: 128 + colour * 64 + s = the squares attacked by a pawn of that colour on s
+fn T_PAWN() -> i32 { return 128 }
+# rays: 256 + dir * 64 + s, dir from 0 to 7 (see _df/_dc); 0, 1, 4 and 6 go up
 fn T_RAY() -> i32 { return 256 }
-# todas las diagonales / rectas que salen de s
+# all the diagonals / straight lines that leave s
 fn T_DIAG() -> i32 { return 768 }
 fn T_STRAIGHT() -> i32 { return 832 }
-# las claves Zobrist ya calculadas (_mix(i) en T_ZOB() + i, i de 0 a 792)
+# the Zobrist keys already computed (_mix(i) at T_ZOB() + i, i from 0 to 792)
 fn T_ZOB() -> i32 { return 896 }
-# magic bitboards: máscaras y números mágicos de torre y alfil; desde T_ATQ(),
-# los ataques por casilla y ocupación
+# magic bitboards: masks and magic numbers of rook and bishop; from T_ATQ() on,
+# the attacks by square and occupancy
 fn T_MAG() -> i32 { return 1689 }
-fn T_ATQ() -> i32 { return 1945 }
+fn T_ATTACKS() -> i32 { return 1945 }
 fn MAGIC_ATTACKS() -> i32 { return 107648 }
 
-# los números mágicos: torres de a1 a h8 y después alfiles (buscados al azar
-# hasta que ninguna combinación choque con otra de ataque distinto)
+# the magic numbers: rooks from a1 to h8 and then bishops (searched at random
+# until no combination clashes with another one of a different attack)
 fn _magic() -> Vec<u64> {
     return [
         0x0880004000A01282, 0x7440100040002000, 0x0A80082002100080, 0x2080100006080080,
@@ -175,7 +175,7 @@ fn _magic() -> Vec<u64> {
     ]
 }
 
-# la máscara de la casilla s (k < 64: torre, si no alfil): los rayos sin la orilla
+# the mask of square s (k < 64: rook, otherwise bishop): the rays without the edge
 fn _mask(k: i32) -> u64 {
     let s = k & 63
     let d0 = if k < 64 { 4 } else { 0 }
@@ -183,7 +183,7 @@ fn _mask(k: i32) -> u64 {
     for d in d0..d0 + 4 {
         let mut ff = (s >> 3) + _df(d)
         let mut cc = (s & 7) + _dc(d)
-        while _en(ff + _df(d), cc + _dc(d)) {
+        while _inside(ff + _df(d), cc + _dc(d)) {
             m = m | bit(ff * 8 + cc)
             ff = ff + _df(d)
             cc = cc + _dc(d)
@@ -192,7 +192,7 @@ fn _mask(k: i32) -> u64 {
     return m
 }
 
-# el ataque recorriendo los rayos (para llenar las tablas)
+# the attack by walking the rays (to fill the tables)
 fn _slow_attack(k: i32, busy: u64) -> u64 {
     let s = k & 63
     let d0 = if k < 64 { 4 } else { 0 }
@@ -201,7 +201,7 @@ fn _slow_attack(k: i32, busy: u64) -> u64 {
         let mut ff = (s >> 3) + _df(d)
         let mut cc = (s & 7) + _dc(d)
         let mut follows = true
-        while follows and _en(ff, cc) {
+        while follows and _inside(ff, cc) {
             a = a | bit(ff * 8 + cc)
             if (busy & bit(ff * 8 + cc)) != 0 { follows = false }
             ff = ff + _df(d)
@@ -231,22 +231,22 @@ fn _fill_magics(t: Vec<u64>) {
         let m = _mask(k)
         t[T_MAG() + k] = m
         t[T_MAG() + 128 + k] = mg[k]
-        # todas las combinaciones de la máscara (el truco de Carry-Rippler)
+        # all the combinations of the mask (the Carry-Rippler trick)
         let mut sub: u64 = 0
         let mut follows = true
         while follows {
             let i = to_i32(wrapping_mul(sub, mg[k]) >> to_u64(mi[128 + k]))
-            t[T_ATQ() + mi[k] + i] = _slow_attack(k, sub)
+            t[T_ATTACKS() + mi[k] + i] = _slow_attack(k, sub)
             sub = wrapping_sub(sub, m) & m
             if sub == 0 { follows = false }
         }
     }
 }
 
-# ataque de torre (k = s) o alfil (k = 64 + s) con esas casillas ocupadas
+# attack of a rook (k = s) or a bishop (k = 64 + s) with those squares occupied
 fn magic(p: Position, k: i32, busy: u64) -> u64 {
     let i = to_i32(wrapping_mul(busy & p.tab[T_MAG() + k], p.tab[T_MAG() + 128 + k]) >> to_u64(p.mi[128 + k]))
-    return p.tab[T_ATQ() + p.mi[k] + i]
+    return p.tab[T_ATTACKS() + p.mi[k] + i]
 }
 
 fn bit(s: i32) -> u64 { return to_u64(1) << to_u64(s) }
@@ -263,7 +263,7 @@ fn _dc(d: i32) -> i32 {
 }
 fn _rises(d: i32) -> bool { return d == 0 or d == 1 or d == 4 or d == 6 }
 
-fn _en(f: i32, c: i32) -> bool { return f >= 0 and f < 8 and c >= 0 and c < 8 }
+fn _inside(f: i32, c: i32) -> bool { return f >= 0 and f < 8 and c >= 0 and c < 8 }
 
 fn _bit_tables() -> Vec<u64> {
     let t: Vec<u64> = vec_new(1945 + 107648)
@@ -275,20 +275,20 @@ fn _bit_tables() -> Vec<u64> {
         let f = s >> 3
         let c = s & 7
         for k in 0..8 {
-            let a = de64(s) + _caballo(k)
-            if not outside(a) { t[T_CABALLO() + s] = t[T_CABALLO() + s] | bit(a64(a)) }
+            let a = de64(s) + _knight(k)
+            if not outside(a) { t[T_KNIGHT() + s] = t[T_KNIGHT() + s] | bit(a64(a)) }
             let r = de64(s) + _dir(k)
             if not outside(r) { t[T_KING() + s] = t[T_KING() + s] | bit(a64(r)) }
         }
         for col in 0..2 {
             let ff = if col == 0 { f + 1 } else { f - 1 }
-            if _en(ff, c - 1) { t[T_PEON() + col * 64 + s] = t[T_PEON() + col * 64 + s] | bit(ff * 8 + c - 1) }
-            if _en(ff, c + 1) { t[T_PEON() + col * 64 + s] = t[T_PEON() + col * 64 + s] | bit(ff * 8 + c + 1) }
+            if _inside(ff, c - 1) { t[T_PAWN() + col * 64 + s] = t[T_PAWN() + col * 64 + s] | bit(ff * 8 + c - 1) }
+            if _inside(ff, c + 1) { t[T_PAWN() + col * 64 + s] = t[T_PAWN() + col * 64 + s] | bit(ff * 8 + c + 1) }
         }
         for d in 0..8 {
             let mut ff = f + _df(d)
             let mut cc = c + _dc(d)
-            while _en(ff, cc) {
+            while _inside(ff, cc) {
                 t[T_RAY() + d * 64 + s] = t[T_RAY() + d * 64 + s] | bit(ff * 8 + cc)
                 ff = ff + _df(d)
                 cc = cc + _dc(d)
@@ -303,7 +303,7 @@ fn _bit_tables() -> Vec<u64> {
     return t
 }
 
-# las casillas a las que llega el rayo d desde s, hasta la primera ocupada (incluida)
+# the squares that ray d reaches from s, up to the first occupied one (included)
 fn _ray(p: Position, d: i32, s: i32, busy: u64) -> u64 {
     let r = p.tab[T_RAY() + d * 64 + s]
     let bl = r & busy
@@ -312,19 +312,19 @@ fn _ray(p: Position, d: i32, s: i32, busy: u64) -> u64 {
     return r ^ p.tab[T_RAY() + d * 64 + f]
 }
 
-# a dónde llega una pieza de tipo t en s (sin mirar de qué color es lo que toca)
+# where a piece of kind t on s can go (without looking at the colour of what it hits)
 fn attacks(p: Position, s: i32, t: i32, col: i32) -> u64 {
-    if t == CABALLO() { return p.tab[T_CABALLO() + s] }
+    if t == KNIGHT() { return p.tab[T_KNIGHT() + s] }
     if t == KING() { return p.tab[T_KING() + s] }
-    if t == PEON() { return p.tab[T_PEON() + col * 64 + s] }
+    if t == PAWN() { return p.tab[T_PAWN() + col * 64 + s] }
     let oc = p.bb[0] | p.bb[8]
-    if t == TOWER() { return magic(p, s, oc) }
+    if t == ROOK() { return magic(p, s, oc) }
     if t == BISHOP() { return magic(p, 64 + s, oc) }
     return magic(p, s, oc) | magic(p, 64 + s, oc)
 }
 
-# los bitboards armados desde t (después de escribir t a mano)
-fn redo_bits(p: Position) {
+# the bitboards built from t (after writing t by hand)
+fn rebuild_bits(p: Position) {
     p.pst_show = 0
     p.nn_show = 0
     p.nn_k = 0
@@ -338,21 +338,21 @@ fn redo_bits(p: Position) {
     }
 }
 
-# suma (signo 1) o resta (-1) a los dos acumuladores de la red la pieza pz en
-# la casilla s (0..63)
+# adds (sign 1) or takes away (-1) piece pz on square s (0..63)
+# to the two accumulators of the net
 fn nn_add(p: Position, pz: i32, s: i32, sign: i32) {
     nn_add_to(p, p.nn_k, pz, s, sign)
 }
 
-# lo mismo, en el lugar k de la pila
+# the same, at slot k of the stack
 fn nn_add_to(p: Position, k: i32, pz: i32, s: i32, sign: i32) {
     let h = p.nn_h
     let a = k * 2 * h
     let col = pz >> 3
     let t = (pz & 7) - 1
-    let fb = (p.nn_cub[k * 2] * 768 + col * 384 + t * 64 + s) * h
-    let fn_ = (p.nn_cub[k * 2 + 1] * 768 + (1 - col) * 384 + t * 64 + (s ^ 56)) * h
-    # (acumular: SIMD de scar-nous, una columna de pesos de un golpe)
+    let fb = (p.nn_buckets[k * 2] * 768 + col * 384 + t * 64 + s) * h
+    let fn_ = (p.nn_buckets[k * 2 + 1] * 768 + (1 - col) * 384 + t * 64 + (s ^ 56)) * h
+    # (accumulate: SIMD of scar-nous, a column of weights at once)
     if sign > 0 {
         p.acc[a..a + h].accumulate(p.nn_w1[fb..fb + h], 1)
         p.acc[a + h..a + 2 * h].accumulate(p.nn_w1[fn_..fn_ + h], 1)
@@ -362,88 +362,88 @@ fn nn_add_to(p: Position, k: i32, pz: i32, s: i32, sign: i32) {
     }
 }
 
-# que la pila tenga lugar para k (cada lugar: 2h números, 8 cambios)
+# make sure the stack has room for k (each slot: 2h numbers, 8 changes)
 fn nn_place(p: Position, k: i32) {
     let h = p.nn_h
     while p.nn_ready.len() <= k {
         for i in 0..2 * h { p.acc.push(to_i16(0)) }
         p.nn_ready.push(0)
-        p.nn_ncamb.push(0)
-        for i in 0..8 { p.nn_camb.push(0) }
-        p.nn_cub.push(0)
-        p.nn_cub.push(0)
+        p.nn_nchanges.push(0)
+        for i in 0..8 { p.nn_changes.push(0) }
+        p.nn_buckets.push(0)
+        p.nn_buckets.push(0)
         p.nn_redo.push(0)
     }
 }
 
-# el bucket de la red para el rey del bando col en la casilla s (0..63): visto
-# desde su bando, ala de dama o de rey x en las dos primeras filas o adelantado
+# the net bucket for the king of side col on square s (0..63): seen from
+# its own side, queen's or king's wing x on the first two ranks or advanced
 fn nn_bucket(nb: i32, col: i32, s: i32) -> i32 {
     if nb <= 1 { return 0 }
     let r = if col == 0 { s } else { s ^ 56 }
     return (if (r >> 3) >= 2 { 2 } else { 0 }) + (if (r & 7) >= 4 { 1 } else { 0 })
 }
 
-# los buckets del lugar k según dónde están los reyes ahora
+# the buckets of slot k according to where the kings are now
 fn nn_buckets_of(p: Position, k: i32) {
     for col in 0..2 {
-        p.nn_cub[k * 2 + col] = nn_bucket(p.nn_nb, col, a64(p.kings[col]))
+        p.nn_buckets[k * 2 + col] = nn_bucket(p.nn_nb, col, a64(p.kings[col]))
     }
 }
 
-# hacer: un lugar más arriba, sin calcular nada todavía
+# make: one slot up, without computing anything yet
 fn _nn_raise(p: Position) {
     let k = p.nn_k + 1
     nn_place(p, k)
     p.nn_k = k
     p.nn_ready[k] = 0
-    p.nn_ncamb[k] = 0
-    p.nn_cub[k * 2] = p.nn_cub[k * 2 - 2]
-    p.nn_cub[k * 2 + 1] = p.nn_cub[k * 2 - 1]
+    p.nn_nchanges[k] = 0
+    p.nn_buckets[k * 2] = p.nn_buckets[k * 2 - 2]
+    p.nn_buckets[k * 2 + 1] = p.nn_buckets[k * 2 - 1]
     p.nn_redo[k] = 0
 }
 
-# anota un cambio (pieza pz en s, sumar o restar) en el lugar de arriba
+# notes a change (piece pz on s, add or take away) in the top slot
 fn _nn_note(p: Position, pz: i32, s: i32, sign: i32) {
     let k = p.nn_k
-    let n = p.nn_ncamb[k]
+    let n = p.nn_nchanges[k]
     if n < 8 {
-        p.nn_camb[k * 8 + n] = (if sign > 0 { 65536 } else { 0 }) | (pz << 8) | s
-        p.nn_ncamb[k] = n + 1
+        p.nn_changes[k * 8 + n] = (if sign > 0 { 65536 } else { 0 }) | (pz << 8) | s
+        p.nn_nchanges[k] = n + 1
         if sign > 0 and (pz & 7) == 6 and p.nn_nb > 1 {
             let c = nn_bucket(p.nn_nb, pz >> 3, s)
-            if c != p.nn_cub[k * 2 + (pz >> 3)] {
-                p.nn_cub[k * 2 + (pz >> 3)] = c
+            if c != p.nn_buckets[k * 2 + (pz >> 3)] {
+                p.nn_buckets[k * 2 + (pz >> 3)] = c
                 p.nn_redo[k] = 1
             }
         }
-        # que la memoria vaya trayendo esas filas de pesos
+        # let memory start fetching those rows of weights
         let h = p.nn_h
         let col = pz >> 3
         let t = (pz & 7) - 1
         let fb = (col * 384 + t * 64 + s) * h
         let fn_ = ((1 - col) * 384 + t * 64 + (s ^ 56)) * h
-        if NN_PRECARGAR() {
+        if NN_PREFETCH() {
             p.nn_w1[fb..fb + h].prefetch()
             p.nn_w1[fn_..fn_ + h].prefetch()
         }
     } else {
-        # (no pasa: una jugada cambia a lo más 4 piezas) por las dudas, de cero
+        # (does not happen: a move changes at most 4 pieces) just in case, from scratch
         p.nn_show = 0
     }
 }
 
-# interruptores de optimizaciones (la precarga va apagada: resultó más lenta)
-fn NN_PRECARGAR() -> bool { return false }
+# switches for optimisations (prefetching is off: it turned out slower)
+fn NN_PREFETCH() -> bool { return false }
 fn NN_ONE_PASS() -> bool { return true }
 
-# la fila de pesos de un cambio, desde cada bando (blancas: 0, negras: 1)
+# the row of weights of a change, from each side (white: 0, black: 1)
 fn _nn_row(p: Position, x: i32, team: i32, i: i32) -> i32 {
     let pz = (x >> 8) & 255
     let s = x & 255
     let col = pz >> 3
     let t = (pz & 7) - 1
-    let c = p.nn_cub[i * 2 + team] * 768
+    let c = p.nn_buckets[i * 2 + team] * 768
     if team == 0 {
         return (c + col * 384 + t * 64 + s) * p.nn_h
     }
@@ -454,15 +454,15 @@ fn _nn_sign(x: i32) -> i32 {
     return if (x & 65536) != 0 { 1 } else { -1 }
 }
 
-# el lugar i desde el i - 1 con sus n cambios (1 a 4), en una sola pasada por
-# bando (acumular_desde de scar-nous: copia + hasta 3 filas); el 4º, aparte
+# slot i from i - 1 with its n changes (1 to 4), in a single pass per
+# side (accumulate_from of scar-nous: copy + up to 3 rows); the 4th, apart
 fn _nn_apply(p: Position, i: i32, n: i32) {
     let h = p.nn_h
     let d = i * 2 * h
     let o = (i - 1) * 2 * h
-    let x0 = p.nn_camb[i * 8]
-    let x1 = if n > 1 { p.nn_camb[i * 8 + 1] } else { x0 }
-    let x2 = if n > 2 { p.nn_camb[i * 8 + 2] } else { x0 }
+    let x0 = p.nn_changes[i * 8]
+    let x1 = if n > 1 { p.nn_changes[i * 8 + 1] } else { x0 }
+    let x2 = if n > 2 { p.nn_changes[i * 8 + 2] } else { x0 }
     let s1 = if n > 1 { _nn_sign(x1) } else { 0 }
     let s2 = if n > 2 { _nn_sign(x2) } else { 0 }
     for team in 0..2 {
@@ -474,13 +474,13 @@ fn _nn_apply(p: Position, i: i32, n: i32) {
         p.acc[a..a + h].accumulate_from(p.acc[b..b + h], p.nn_w1[f0..f0 + h], to_i16(_nn_sign(x0)), p.nn_w1[f1..f1 + h], to_i16(s1), p.nn_w1[f2..f2 + h], to_i16(s2))
     }
     if n == 4 {
-        let x3 = p.nn_camb[i * 8 + 3]
+        let x3 = p.nn_changes[i * 8 + 3]
         nn_add_to(p, i, (x3 >> 8) & 255, x3 & 255, _nn_sign(x3))
     }
 }
 
-# pone al día el lugar de arriba: copia el último al día y le aplica los cambios
-# de cada lugar que falta; false si no hay ninguno al día (hay que rearmar)
+# brings the top slot up to date: copies the last one that is, and applies the changes
+# of each missing slot; false if none is up to date (it has to be rebuilt)
 fn nn_up_to_date(p: Position) -> bool {
     let k = p.nn_k
     if p.nn_ready[k] != 0 {
@@ -493,7 +493,7 @@ fn nn_up_to_date(p: Position) -> bool {
     if j < 0 {
         return false
     }
-    # un rey cambió de bucket en el camino: no se puede ir sumando, de cero
+    # a king changed bucket on the way: it cannot be added up, from scratch
     for i in j + 1..k + 1 {
         if p.nn_redo[i] != 0 { return false }
     }
@@ -502,13 +502,13 @@ fn nn_up_to_date(p: Position) -> bool {
     while i <= k {
         let d = i * h2
         let o = (i - 1) * h2
-        let n = p.nn_ncamb[i]
+        let n = p.nn_nchanges[i]
         if NN_ONE_PASS() and n >= 1 and n <= 4 {
             _nn_apply(p, i, n)
         } else {
             p.acc[d..d + h2].copy_from(p.acc[o..o + h2])
             for c in 0..n {
-                let x = p.nn_camb[i * 8 + c]
+                let x = p.nn_changes[i * 8 + c]
                 nn_add_to(p, i, (x >> 8) & 255, x & 255, if (x & 65536) != 0 { 1 } else { -1 })
             }
         }
@@ -518,7 +518,7 @@ fn nn_up_to_date(p: Position) -> bool {
     return true
 }
 
-# cambia lo que hay en la casilla c (0x88) por pz, con los bitboards (sin la clave)
+# changes what is on square c (0x88) to pz, with the bitboards (without the key)
 fn _fix(p: Position, c: i32, pz: i32) {
     let s = a64(c)
     let b = bit(s)
@@ -548,9 +548,9 @@ fn _fix(p: Position, c: i32, pz: i32) {
     p.t[c] = pz
 }
 
-# ---- claves Zobrist ----
-# un número fijo por (pieza, casilla), turno, enroques y al paso, calculado con
-# splitmix64 desde el índice (sin tabla que copiar en cada región)
+# ---- Zobrist keys ----
+# a fixed number per (piece, square), turn, castling and en passant, computed with
+# splitmix64 from the index (no table to copy into each region)
 
 fn _mix(i: i32) -> u64 {
     let mut z: u64 = wrapping_add(to_u64(i + 1) * 0x9E3779B9, 0x7F4A7C15F39CC060)
@@ -562,7 +562,7 @@ fn _mix(i: i32) -> u64 {
 fn z_piece(p: i32, c: i32) -> u64 {
     return _mix((color(p) * 6 + kind(p) - 1) * 64 + a64(c))
 }
-# lo mismo que z_castling / z_en_passant, de la tabla
+# the same as z_castling / z_en_passant, from the table
 fn _ze(p: Position) -> u64 { return p.tab[T_ZOB() + 769 + p.castling] }
 fn _zp(p: Position) -> u64 {
     if p.en_passant < 0 { return 0 }
@@ -577,7 +577,7 @@ fn z_en_passant(c: i32) -> u64 {
     return _mix(785 + column_of(c))
 }
 
-# la clave calculada desde cero (hacer/deshacer la mantienen al día)
+# the key computed from scratch (make/unmake keep it up to date)
 fn key_from_scratch(p: Position) -> u64 {
     let mut z: u64 = 0
     for i in 0..64 {
@@ -614,8 +614,8 @@ fn letter(p: i32) -> str {
     return l[color(p) * 6 + kind(p) - 1]
 }
 
-# el texto número i de una lista ("" si no existe), propio
-fn en(v: Vec<str>, i: i32) -> str {
+# text number i of a list ("" if it does not exist), an own copy
+fn item(v: Vec<str>, i: i32) -> str {
     match v.get(i) {
         Some(x) => { return "" + x }
         None => { return "" }
@@ -626,7 +626,7 @@ fn square_text(c: i32) -> str {
     return chr(97 + column_of(c)) + to_str(row_of(c) + 1)
 }
 
-# "e4" -> casilla, o -1
+# "e4" -> square, or -1
 fn square_of(s: str) -> i32 {
     if len(s) != 2 {
         return -1
@@ -639,30 +639,30 @@ fn square_of(s: str) -> i32 {
     return square(f, col)
 }
 
-fn _whole(s: str, si_no: i32) -> i32 {
+fn _whole(s: str, fallback: i32) -> i32 {
     match int(s) {
         Ok(n) => { return n }
-        Err(e) => { return si_no }
+        Err(e) => { return fallback }
     }
 }
 
-# lee una posición en FEN
+# reads a position in FEN
 fn from_fen(fen: str) -> Result<Position> {
     let p = empty()
     _fill_fen(p, fen)?
     return Ok(p)
 }
 
-# Pone en p (una posición que ya existe, con sus tablas) la del FEN, sin armar
-# las tablas de nuevo. false si el FEN está mal (y p queda a medias).
-fn fen_en(p: Position, fen: str) -> bool {
+# Puts the FEN into p (a position that already exists, with its tables), without
+# building the tables again. false if the FEN is wrong (and p is left half done).
+fn set_fen(p: Position, fen: str) -> bool {
     for i in 0..128 { p.t[i] = 0 }
     p.kings[0] = -1
     p.kings[1] = -1
     p.turn = 0
     p.castling = 0
     p.en_passant = -1
-    p.middle = 0
+    p.halfmoves = 0
     p.number = 1
     while p.done.len() > 0 { p.done.pop() }
     while p.before.len() > 0 { p.before.pop() }
@@ -676,15 +676,15 @@ fn fen_en(p: Position, fen: str) -> bool {
 fn _fill_fen(p: Position, fen: str) -> Result<i32> {
     let parts = text.split_whitespace(fen)
     if parts.len() < 4 {
-        return Err("FEN incompleto: " + fen)
+        return Err("incomplete FEN: " + fen)
     }
-    let rows = text.split(en(parts, 0), "/")
+    let rows = text.split(item(parts, 0), "/")
     if rows.len() != 8 {
-        return Err("FEN: el tablero debe tener 8 filas")
+        return Err("FEN: the board must have 8 ranks")
     }
     for k in 0..8 {
         let f = 7 - k
-        let s = en(rows, k)
+        let s = item(rows, k)
         let mut col = 0
         for i in 0..len(s) {
             let ch = s[i]
@@ -693,7 +693,7 @@ fn _fill_fen(p: Position, fen: str) -> Result<i32> {
             } else {
                 let pz = _letter_to_piece(ch)
                 if pz == 0 or col > 7 {
-                    return Err("FEN: pieza desconocida o fila larga: " + s)
+                    return Err("FEN: unknown piece or rank too long: " + s)
                 }
                 p.t[square(f, col)] = pz
                 if kind(pz) == KING() {
@@ -703,31 +703,31 @@ fn _fill_fen(p: Position, fen: str) -> Result<i32> {
             }
         }
         if col != 8 {
-            return Err("FEN: la fila " + s + " no tiene 8 casillas")
+            return Err("FEN: the rank " + s + " does not have 8 squares")
         }
     }
     if p.kings[0] < 0 or p.kings[1] < 0 {
-        return Err("FEN: falta un rey")
+        return Err("FEN: a king is missing")
     }
-    p.turn = if en(parts, 1) == "b" { 1 } else { 0 }
-    let e = en(parts, 2)
+    p.turn = if item(parts, 1) == "b" { 1 } else { 0 }
+    let e = item(parts, 2)
     for i in 0..len(e) {
         if e[i] == "K" { p.castling = p.castling | 1 }
         if e[i] == "Q" { p.castling = p.castling | 2 }
         if e[i] == "k" { p.castling = p.castling | 4 }
         if e[i] == "q" { p.castling = p.castling | 8 }
     }
-    p.en_passant = square_of(en(parts, 3))
+    p.en_passant = square_of(item(parts, 3))
     if parts.len() >= 6 {
-        p.middle = _whole(en(parts, 4), 0)
-        p.number = _whole(en(parts, 5), 1)
+        p.halfmoves = _whole(item(parts, 4), 0)
+        p.number = _whole(item(parts, 5), 1)
     }
     p.key_ = key_from_scratch(p)
-    redo_bits(p)
+    rebuild_bits(p)
     return Ok(0)
 }
 
-# como from_fen, pero un FEN mal escrito es un panic (para FEN del programa)
+# like from_fen, but a badly written FEN is a panic (for FENs of the program)
 fn fen(f: str) -> Position {
     match from_fen(f) {
         Ok(p) => { return p }
@@ -739,7 +739,7 @@ fn initial() -> Position {
     return fen(INITIAL())
 }
 
-fn a_fen(p: Position) -> str {
+fn to_fen(p: Position) -> str {
     let mut s = ""
     let mut f = 7
     while f >= 0 {
@@ -777,11 +777,11 @@ fn a_fen(p: Position) -> str {
     } else {
         s = s + "-"
     }
-    return s + " " + to_str(p.middle) + " " + to_str(p.number)
+    return s + " " + to_str(p.halfmoves) + " " + to_str(p.number)
 }
 
-# copia independiente: sin historial para deshacer, con las claves previas
-# (triple repetición)
+# an independent copy: without history to unmake, with the previous keys
+# (threefold repetition)
 fn copy(p: Position) -> Position {
     let q = empty()
     for i in 0..128 {
@@ -790,7 +790,7 @@ fn copy(p: Position) -> Position {
     q.turn = p.turn
     q.castling = p.castling
     q.en_passant = p.en_passant
-    q.middle = p.middle
+    q.halfmoves = p.halfmoves
     q.number = p.number
     q.kings[0] = p.kings[0]
     q.kings[1] = p.kings[1]
@@ -802,9 +802,9 @@ fn copy(p: Position) -> Position {
     return q
 }
 
-# ---- ataques ----------------------------------------------------------------------
+# ---- attacks ----------------------------------------------------------------------
 
-fn _caballo(i: i32) -> i32 {
+fn _knight(i: i32) -> i32 {
     if i == 0 { return 33 }
     if i == 1 { return 31 }
     if i == 2 { return 18 }
@@ -815,7 +815,7 @@ fn _caballo(i: i32) -> i32 {
     return -14
 }
 
-# 0..3 diagonales, 4..7 rectas
+# 0..3 diagonals, 4..7 straight lines
 fn _dir(i: i32) -> i32 {
     if i == 0 { return 17 }
     if i == 1 { return 15 }
@@ -827,19 +827,19 @@ fn _dir(i: i32) -> i32 {
     return -1
 }
 
-# ¿la casilla c está atacada por el bando `per`?
+# is square c attacked by side `per`?
 fn attacked(p: Position, c: i32, per: i32) -> bool {
     let s = a64(c)
     let o = per * 8
-    if (p.tab[T_PEON() + (1 - per) * 64 + s] & p.bb[o + PEON()]) != 0 { return true }
-    if (p.tab[T_CABALLO() + s] & p.bb[o + CABALLO()]) != 0 { return true }
+    if (p.tab[T_PAWN() + (1 - per) * 64 + s] & p.bb[o + PAWN()]) != 0 { return true }
+    if (p.tab[T_KNIGHT() + s] & p.bb[o + KNIGHT()]) != 0 { return true }
     if (p.tab[T_KING() + s] & p.bb[o + KING()]) != 0 { return true }
     let oc = p.bb[0] | p.bb[8]
-    let ad = p.bb[o + BISHOP()] | p.bb[o + DAMA()]
+    let ad = p.bb[o + BISHOP()] | p.bb[o + QUEEN()]
     if (ad & p.tab[T_DIAG() + s]) != 0 {
         if (magic(p, 64 + s, oc) & ad) != 0 { return true }
     }
-    let td = p.bb[o + TOWER()] | p.bb[o + DAMA()]
+    let td = p.bb[o + ROOK()] | p.bb[o + QUEEN()]
     if (td & p.tab[T_STRAIGHT() + s]) != 0 {
         if (magic(p, s, oc) & td) != 0 { return true }
     }
@@ -850,23 +850,23 @@ fn in_check(p: Position) -> bool {
     return attacked(p, p.kings[p.turn], 1 - p.turn)
 }
 
-# ---- generar jugadas ------------------------------------------------------------
+# ---- generating moves ------------------------------------------------------------
 
-fn _peon(p: Position, list: Vec<i32>, c: i32, captures_only: bool) {
-    let yo = p.turn
-    let progress = if yo == 0 { 16 } else { -16 }
+fn _pawn(p: Position, list: Vec<i32>, c: i32, captures_only: bool) {
+    let me = p.turn
+    let progress = if me == 0 { 16 } else { -16 }
     let f = row_of(c)
-    let promotion_row = if yo == 0 { 6 } else { 1 }
-    let row_start = if yo == 0 { 1 } else { 6 }
+    let promotion_row = if me == 0 { 6 } else { 1 }
+    let row_start = if me == 0 { 1 } else { 6 }
     let a = c + progress
-    # avanzar (las coronaciones cuentan como "capturas" para la quiescencia)
+    # advance (promotions count as "captures" for the quiescence)
     if not outside(a) and p.t[a] == 0 {
         if f == promotion_row {
-            list.push(move(c, a, DAMA(), NORMAL()))
+            list.push(move(c, a, QUEEN(), NORMAL()))
             if not captures_only {
-                list.push(move(c, a, TOWER(), NORMAL()))
+                list.push(move(c, a, ROOK(), NORMAL()))
                 list.push(move(c, a, BISHOP(), NORMAL()))
-                list.push(move(c, a, CABALLO(), NORMAL()))
+                list.push(move(c, a, KNIGHT(), NORMAL()))
             }
         } else if not captures_only {
             list.push(move(c, a, 0, NORMAL()))
@@ -876,17 +876,17 @@ fn _peon(p: Position, list: Vec<i32>, c: i32, captures_only: bool) {
             }
         }
     }
-    # capturar
+    # capture
     for k in 0..2 {
         let x = if k == 0 { a + 1 } else { a - 1 }
         if not outside(x) {
             let v = p.t[x]
-            if v != 0 and color(v) != yo {
+            if v != 0 and color(v) != me {
                 if f == promotion_row {
-                    list.push(move(c, x, DAMA(), NORMAL()))
-                    list.push(move(c, x, TOWER(), NORMAL()))
+                    list.push(move(c, x, QUEEN(), NORMAL()))
+                    list.push(move(c, x, ROOK(), NORMAL()))
                     list.push(move(c, x, BISHOP(), NORMAL()))
-                    list.push(move(c, x, CABALLO(), NORMAL()))
+                    list.push(move(c, x, KNIGHT(), NORMAL()))
                 } else {
                     list.push(move(c, x, 0, NORMAL()))
                 }
@@ -897,19 +897,19 @@ fn _peon(p: Position, list: Vec<i32>, c: i32, captures_only: bool) {
     }
 }
 
-# jugadas pseudo-legales (pueden dejar el rey en jaque); con captures_only,
-# solo capturas y coronaciones
+# pseudo-legal moves (they may leave the king in check); with captures_only,
+# only captures and promotions
 fn generate(p: Position, list: Vec<i32>, captures_only: bool) {
-    let yo = p.turn
-    let o = yo * 8
+    let me = p.turn
+    let o = me * 8
     let own_side = p.bb[o]
-    let foreign = p.bb[8 - o]
-    let target = if captures_only { foreign } else { own_side ^ 0xFFFFFFFFFFFFFFFF }
-    let mut x = p.bb[o + PEON()]
+    let rival_pieces = p.bb[8 - o]
+    let target = if captures_only { rival_pieces } else { own_side ^ 0xFFFFFFFFFFFFFFFF }
+    let mut x = p.bb[o + PAWN()]
     while x != 0 {
         let s = trailing_zeros(x)
         x = x & (x - 1)
-        _peon(p, list, de64(s), captures_only)
+        _pawn(p, list, de64(s), captures_only)
     }
     for t in 2..7 {
         let mut y = p.bb[o + t]
@@ -917,7 +917,7 @@ fn generate(p: Position, list: Vec<i32>, captures_only: bool) {
             let s = trailing_zeros(y)
             y = y & (y - 1)
             let c = de64(s)
-            let mut a = attacks(p, s, t, yo) & target
+            let mut a = attacks(p, s, t, me) & target
             while a != 0 {
                 let h = trailing_zeros(a)
                 a = a & (a - 1)
@@ -931,33 +931,33 @@ fn generate(p: Position, list: Vec<i32>, captures_only: bool) {
 }
 
 fn _castlings(p: Position, list: Vec<i32>) {
-    let yo = p.turn
-    let ene = 1 - yo
-    let base = if yo == 0 { 0 } else { 112 }
-    let short = if yo == 0 { 1 } else { 4 }
-    let length = if yo == 0 { 2 } else { 8 }
+    let me = p.turn
+    let enemy = 1 - me
+    let base = if me == 0 { 0 } else { 112 }
+    let short = if me == 0 { 1 } else { 4 }
+    let length = if me == 0 { 2 } else { 8 }
     if p.castling & (short | length) == 0 {
         return
     }
     let e = base + 4
-    if p.t[e] != piece(KING(), yo) or attacked(p, e, ene) {
+    if p.t[e] != piece(KING(), me) or attacked(p, e, enemy) {
         return
     }
-    if p.castling & short != 0 and p.t[base + 7] == piece(TOWER(), yo) and p.t[base + 5] == 0 and p.t[base + 6] == 0 {
-        if not attacked(p, base + 5, ene) and not attacked(p, base + 6, ene) {
+    if p.castling & short != 0 and p.t[base + 7] == piece(ROOK(), me) and p.t[base + 5] == 0 and p.t[base + 6] == 0 {
+        if not attacked(p, base + 5, enemy) and not attacked(p, base + 6, enemy) {
             list.push(move(e, base + 6, 0, CASTLING()))
         }
     }
-    if p.castling & length != 0 and p.t[base] == piece(TOWER(), yo) and p.t[base + 1] == 0 and p.t[base + 2] == 0 and p.t[base + 3] == 0 {
-        if not attacked(p, base + 3, ene) and not attacked(p, base + 2, ene) {
+    if p.castling & length != 0 and p.t[base] == piece(ROOK(), me) and p.t[base + 1] == 0 and p.t[base + 2] == 0 and p.t[base + 3] == 0 {
+        if not attacked(p, base + 3, enemy) and not attacked(p, base + 2, enemy) {
             list.push(move(e, base + 2, 0, CASTLING()))
         }
     }
 }
 
-# ---- hacer y deshacer ------------------------------------------------------------
+# ---- make and unmake ------------------------------------------------------------
 
-# qué derechos de enroque sobreviven a que algo salga de (o llegue a) la casilla c
+# which castling rights survive something leaving (or reaching) square c
 fn _rights(c: i32) -> i32 {
     if c == 4 { return 15 - 3 }
     if c == 0 { return 15 - 2 }
@@ -979,17 +979,17 @@ fn _remove(p: Position, c: i32) {
     _fix(p, c, 0)
 }
 
-# Hace la jugada m (que debe ser pseudo-legal). Devuelve false, y la deja
-# deshecha, si dejaba al propio rey en jaque.
+# Makes move m (which has to be pseudo-legal). Gives back false, and leaves it
+# unmade, if it left its own king in check.
 fn make(p: Position, m: i32) -> bool {
     let d = start_at(m)
-    let h = up_to(m)
+    let h = to_square(m)
     let b = flag(m)
-    let yo = p.turn
+    let me = p.turn
     let pz = p.t[d]
     let mut captured = p.t[h]
-    # lo de antes, para deshacer: capturada, enroques, al paso + 1, medio
-    p.before.push(captured | (p.castling << 4) | ((p.en_passant + 1) << 8) | (p.middle << 16))
+    # what there was, to unmake: captured piece, castling, en passant + 1, halfmoves
+    p.before.push(captured | (p.castling << 4) | ((p.en_passant + 1) << 8) | (p.halfmoves << 16))
     p.done.push(m)
     p.keys.push(p.key_)
     if p.nn_show != 0 { _nn_raise(p) }
@@ -999,14 +999,14 @@ fn make(p: Position, m: i32) -> bool {
         _remove(p, h)
     }
     _remove(p, d)
-    let c = corona(m)
+    let c = promotion(m)
     if c != 0 {
-        _put(p, h, piece(c, yo))
+        _put(p, h, piece(c, me))
     } else {
         _put(p, h, pz)
     }
     if b == EN_PASSANT() {
-        let x = if yo == 0 { h - 16 } else { h + 16 }
+        let x = if me == 0 { h - 16 } else { h + 16 }
         captured = p.t[x]
         _remove(p, x)
     } else if b == CASTLING() {
@@ -1021,21 +1021,21 @@ fn make(p: Position, m: i32) -> bool {
         }
     }
     if kind(pz) == KING() {
-        p.kings[yo] = h
+        p.kings[me] = h
     }
     p.castling = p.castling & _rights(d) & _rights(h)
     p.en_passant = if b == DOUBLE() { (d + h) / 2 } else { -1 }
-    if kind(pz) == PEON() or captured != 0 {
-        p.middle = 0
+    if kind(pz) == PAWN() or captured != 0 {
+        p.halfmoves = 0
     } else {
-        p.middle = p.middle + 1
+        p.halfmoves = p.halfmoves + 1
     }
-    if yo == 1 {
+    if me == 1 {
         p.number = p.number + 1
     }
     p.key_ = p.key_ ^ _ze(p) ^ _zp(p) ^ p.tab[T_ZOB() + 768]
-    p.turn = 1 - yo
-    if attacked(p, p.kings[yo], p.turn) {
+    p.turn = 1 - me
+    if attacked(p, p.kings[me], p.turn) {
         undo(p)
         return false
     }
@@ -1044,27 +1044,27 @@ fn make(p: Position, m: i32) -> bool {
 
 fn undo(p: Position) {
     if p.nn_show != 0 {
-        # bajar un lugar: el de abajo ya estaba (o se calcula cuando haga falta)
+        # go down one slot: the one below was there already (or is computed when needed)
         if p.nn_k > 0 { p.nn_k = p.nn_k - 1 } else { p.nn_show = 0 }
         p.nn_record = false
     }
     let m = p.done.pop().unwrap_or(0)
     let before = p.before.pop().unwrap_or(0)
-    let yo = 1 - p.turn
-    p.turn = yo
+    let me = 1 - p.turn
+    p.turn = me
     let d = start_at(m)
-    let h = up_to(m)
+    let h = to_square(m)
     let b = flag(m)
     let mut pz = p.t[h]
-    if corona(m) != 0 {
-        pz = piece(PEON(), yo)
+    if promotion(m) != 0 {
+        pz = piece(PAWN(), me)
     }
     _fix(p, d, pz)
     _fix(p, h, before & 15)
     if b == EN_PASSANT() {
         _fix(p, h, 0)
-        let x = if yo == 0 { h - 16 } else { h + 16 }
-        _fix(p, x, piece(PEON(), 1 - yo))
+        let x = if me == 0 { h - 16 } else { h + 16 }
+        _fix(p, x, piece(PAWN(), 1 - me))
     } else if b == CASTLING() {
         if column_of(h) == 6 {
             _fix(p, h + 1, p.t[h - 1])
@@ -1075,21 +1075,21 @@ fn undo(p: Position) {
         }
     }
     if kind(pz) == KING() {
-        p.kings[yo] = d
+        p.kings[me] = d
     }
     p.castling = (before >> 4) & 15
     p.en_passant = ((before >> 8) & 255) - 1
-    p.middle = before >> 16
-    if yo == 1 {
+    p.halfmoves = before >> 16
+    if me == 1 {
         p.number = p.number - 1
     }
     p.key_ = p.keys.pop().unwrap_or(0)
     p.nn_record = true
 }
 
-# Pasa el turno sin mover (para la búsqueda: "¿y si no hiciera nada?").
+# Passes the turn without moving (for the search: "what if I did nothing?").
 fn pass(p: Position) {
-    p.before.push((p.castling << 4) | ((p.en_passant + 1) << 8) | (p.middle << 16))
+    p.before.push((p.castling << 4) | ((p.en_passant + 1) << 8) | (p.halfmoves << 16))
     p.done.push(-1)
     p.keys.push(p.key_)
     p.key_ = p.key_ ^ _zp(p) ^ p.tab[T_ZOB() + 768]
@@ -1097,7 +1097,7 @@ fn pass(p: Position) {
     p.turn = 1 - p.turn
 }
 
-fn despasar(p: Position) {
+fn unpass(p: Position) {
     p.done.pop()
     let before = p.before.pop().unwrap_or(0)
     p.turn = 1 - p.turn
@@ -1105,7 +1105,7 @@ fn despasar(p: Position) {
     p.key_ = p.keys.pop().unwrap_or(0)
 }
 
-# ---- jugadas legales y fin de partida -------------------------------------------------
+# ---- legal moves and end of the game -------------------------------------------------
 
 fn legal(p: Position) -> Vec<i32> {
     let all: Vec<i32> = vec_new(64)
@@ -1133,13 +1133,13 @@ fn has_legal(p: Position) -> bool {
     return false
 }
 
-# cuántas veces apareció la posición actual (con el mismo bando por mover)
-# desde la última jugada irreversible, contando la actual
+# how many times the current position has appeared (with the same side to move)
+# since the last irreversible move, counting this one
 fn repetitions(p: Position) -> i32 {
     let mut n = 1
     let total = p.keys.len()
     let mut k = 2
-    while k <= p.middle and k <= total {
+    while k <= p.halfmoves and k <= total {
         if p.keys[total - k] == p.key_ {
             n = n + 1
         }
@@ -1152,18 +1152,18 @@ fn insufficient_material(p: Position) -> bool {
     let mut smaller = 0
     let mut bishop_color = -1
     let mut same_color_bishops = true
-    let mut caballos = 0
+    let mut knights = 0
     for i in 0..64 {
         let c = de64(i)
         let pz = p.t[c]
         if pz != 0 {
             let t = kind(pz)
-            if t == PEON() or t == TOWER() or t == DAMA() {
+            if t == PAWN() or t == ROOK() or t == QUEEN() {
                 return false
             }
-            if t == CABALLO() {
+            if t == KNIGHT() {
                 smaller = smaller + 1
-                caballos = caballos + 1
+                knights = knights + 1
             }
             if t == BISHOP() {
                 smaller = smaller + 1
@@ -1178,8 +1178,8 @@ fn insufficient_material(p: Position) -> bool {
     if smaller <= 1 {
         return true
     }
-    # solo alfiles, todos en casillas del mismo color
-    return caballos == 0 and same_color_bishops
+    # only bishops, all on squares of the same colour
+    return knights == 0 and same_color_bishops
 }
 
 fn state(p: Position) -> i32 {
@@ -1189,7 +1189,7 @@ fn state(p: Position) -> i32 {
         }
         return STALEMATE()
     }
-    if p.middle >= 100 {
+    if p.halfmoves >= 100 {
         return FIFTY()
     }
     if insufficient_material(p) {
@@ -1202,15 +1202,15 @@ fn state(p: Position) -> i32 {
 }
 
 fn state_text(e: i32) -> str {
-    if e == MATE() { return "jaque mate" }
-    if e == STALEMATE() { return "tablas por ahogado" }
-    if e == FIFTY() { return "tablas por la regla de 50 jugadas" }
-    if e == MATERIAL() { return "tablas por material insuficiente" }
-    if e == REPETITION() { return "tablas por triple repetición" }
-    return "en juego"
+    if e == MATE() { return "checkmate" }
+    if e == STALEMATE() { return "draw by stalemate" }
+    if e == FIFTY() { return "draw by the 50-move rule" }
+    if e == MATERIAL() { return "draw by insufficient material" }
+    if e == REPETITION() { return "draw by threefold repetition" }
+    return "in play"
 }
 
-# el resultado en PGN: "1-0", "0-1", "1/2-1/2" o "*"
+# the result in PGN: "1-0", "0-1", "1/2-1/2" or "*"
 fn result(p: Position) -> str {
     let e = state(p)
     if e == IN_PLAY() {
@@ -1222,19 +1222,19 @@ fn result(p: Position) -> str {
     return "1/2-1/2"
 }
 
-# ---- notación ---------------------------------------------------------------------
+# ---- notation ---------------------------------------------------------------------
 
-# "e2e4", "e7e8q" (la de UCI)
+# "e2e4", "e7e8q" (the UCI one)
 fn uci_text(m: i32) -> str {
-    let mut s = square_text(start_at(m)) + square_text(up_to(m))
-    let c = corona(m)
+    let mut s = square_text(start_at(m)) + square_text(to_square(m))
+    let c = promotion(m)
     if c != 0 {
         s = s + "nbrq"[c - 2]
     }
     return s
 }
 
-# la jugada legal que corresponde a "e2e4" (o a "e4", "Nf3", "O-O"...), o -1
+# the legal move that corresponds to "e2e4" (or to "e4", "Nf3", "O-O"...), or -1
 fn find_move(p: Position, s: str) -> i32 {
     let ls = legal(p)
     for i in 0..ls.len() {
@@ -1253,10 +1253,10 @@ fn find_move(p: Position, s: str) -> i32 {
     return -1
 }
 
-# notación algebraica estándar: "e4", "Nxf7+", "exd6", "O-O", "e8=Q#"
+# standard algebraic notation: "e4", "Nxf7+", "exd6", "O-O", "e8=Q#"
 fn san(p: Position, m: i32) -> str {
     let d = start_at(m)
-    let h = up_to(m)
+    let h = to_square(m)
     let pz = p.t[d]
     let t = kind(pz)
     let mut s = ""
@@ -1264,24 +1264,24 @@ fn san(p: Position, m: i32) -> str {
         s = if column_of(h) == 6 { "O-O" } else { "O-O-O" }
     } else {
         let capture = p.t[h] != 0 or flag(m) == EN_PASSANT()
-        if t == PEON() {
+        if t == PAWN() {
             if capture {
                 s = chr(97 + column_of(d)) + "x"
             }
             s = s + square_text(h)
-            if corona(m) != 0 {
-                s = s + "=" + "NBRQ"[corona(m) - 2]
+            if promotion(m) != 0 {
+                s = s + "=" + "NBRQ"[promotion(m) - 2]
             }
         } else {
             s = "NBRQK"[t - 2]
-            # si otra pieza igual puede ir a la misma casilla, se aclara cuál
+            # if another equal piece can go to the same square, say which one it is
             let ls = legal(p)
             let mut others = false
             let mut same_col = false
             let mut same_row = false
             for i in 0..ls.len() {
                 let o = ls[i]
-                if up_to(o) == h and start_at(o) != d and p.t[start_at(o)] == pz {
+                if to_square(o) == h and start_at(o) != d and p.t[start_at(o)] == pz {
                     others = true
                     if column_of(start_at(o)) == column_of(d) { same_col = true }
                     if row_of(start_at(o)) == row_of(d) { same_row = true }
@@ -1311,7 +1311,7 @@ fn san(p: Position, m: i32) -> str {
     return s
 }
 
-# el tablero en texto, para mirar en la terminal
+# the board as text, to look at in the terminal
 fn drawing(p: Position) -> str {
     let mut s = ""
     let mut f = 7
@@ -1327,9 +1327,9 @@ fn drawing(p: Position) -> str {
 }
 
 # ---- perft ----
-# cuenta las posiciones a `prof` jugadas: la prueba estándar del generador
-fn perft(p: Position, prof: i32) -> i64 {
-    if prof == 0 {
+# counts the positions `plies` plies away: the standard test of the generator
+fn perft(p: Position, plies: i32) -> i64 {
+    if plies == 0 {
         return 1
     }
     let list: Vec<i32> = vec_new(64)
@@ -1337,10 +1337,10 @@ fn perft(p: Position, prof: i32) -> i64 {
     let mut n: i64 = 0
     for i in 0..list.len() {
         if make(p, list[i]) {
-            if prof == 1 {
+            if plies == 1 {
                 n = n + 1
             } else {
-                n = n + perft(p, prof - 1)
+                n = n + perft(p, plies - 1)
             }
             undo(p)
         }

@@ -1,7 +1,7 @@
-# Libro de aperturas y experiencia: por (posición, jugada) de las primeras
-# jugadas de la base, cuántas veces ganó, empató o perdió quien la jugó.
-# Tabla de dispersión por clave Zobrist + jugada, armada desde base/partidas.txt;
-# libro.bin la guarda con el byte leído, para procesar solo lo nuevo.
+# Opening book and experience: for each (position, move) of the first
+# moves of the base, how many times whoever played it won, drew or lost.
+# Hash table by Zobrist key + move, built from base/partidas.txt;
+# libro.bin keeps it with the byte already read, to process only what is new.
 use "rules"
 use "text"
 
@@ -13,9 +13,9 @@ struct Book {
     cap: i32
     max_cap: i32
     used: i32
-    # cuántas jugadas de cada partida se anotan (las primeras)
+    # how many moves of each game are noted (the first ones)
     max_plies: i32
-    # hasta qué byte de partidas.txt ya se leyó
+    # up to which byte partidas.txt has been read
     already_read: i64
     games: i64
 }
@@ -36,7 +36,7 @@ fn _empty_u64(n: i32) -> Vec<u64> {
     return v
 }
 
-# un libro vacío; crece solo hasta `max_cap` entradas (cada una ocupa 20 bytes)
+# an empty book; it grows by itself up to `max_cap` entries (20 bytes each)
 fn new(max_plies: i32, max_cap: i32) -> Book {
     let cap = 1 << 16
     return Book { keys: _empty_u64(cap), won: _empty(cap), draws: _empty(cap), losses: _empty(cap), cap: cap,
@@ -54,7 +54,7 @@ fn _blend(c: u64, j: i32) -> u64 {
     return z
 }
 
-# dónde está (o iría) la clave k
+# where key k is (or would go)
 fn _place(l: Book, k: u64) -> i32 {
     let mask = to_u64(l.cap - 1)
     let mut i = to_i32(k & mask)
@@ -91,15 +91,15 @@ fn _grow(l: Book) {
     l.cap = cap
 }
 
-# suma un resultado (1 ganó, 0 tablas, -1 perdió, para quien jugó) a la jugada
-# j en la posición de clave c
+# adds a result (1 won, 0 drawn, -1 lost, for whoever played) to move
+# j in the position with key c
 fn note(l: Book, c: u64, j: i32, r: i32) {
     let k = _blend(c, j)
     let mut i = _place(l, k)
     if l.keys[i] == 0 {
         if l.used * 10 >= l.cap * 7 {
             if l.cap * 2 > l.max_cap {
-                # lleno: lo nuevo ya no entra (lo que había se sigue actualizando)
+                # full: nothing new gets in (what was there keeps being updated)
                 return
             }
             _grow(l)
@@ -117,7 +117,7 @@ fn note(l: Book, c: u64, j: i32, r: i32) {
     }
 }
 
-# lo que hay de la jugada j en la posición c: [ganadas, tablas, perdidas]
+# what there is of move j in position c: [won, drawn, lost]
 fn data(l: Book, c: u64, j: i32) -> Vec<i32> {
     let i = _place(l, _blend(c, j))
     if l.keys[i] == 0 {
@@ -126,10 +126,10 @@ fn data(l: Book, c: u64, j: i32) -> Vec<i32> {
     return [l.won[i], l.draws[i], l.losses[i]]
 }
 
-# ---- jugadas en UCI -------------------------------------------------------------
+# ---- moves in UCI -------------------------------------------------------------
 
-# la jugada pseudo-legal "e2e4" / "e7e8q" en la posición (sin mirar si deja el rey
-# en jaque: eso lo dice hacer), o -1
+# the pseudo-legal move "e2e4" / "e7e8q" in the position (without checking whether it
+# leaves the king in check: make says that), or -1
 fn from_uci(p: rules.Position, s: str) -> i32 {
     if len(s) < 4 {
         return -1
@@ -139,26 +139,26 @@ fn from_uci(p: rules.Position, s: str) -> i32 {
     let mut c = 0
     if len(s) >= 5 {
         let x = s[4]
-        if x == "q" { c = rules.DAMA() }
-        if x == "r" { c = rules.TOWER() }
+        if x == "q" { c = rules.QUEEN() }
+        if x == "r" { c = rules.ROOK() }
         if x == "b" { c = rules.BISHOP() }
-        if x == "n" { c = rules.CABALLO() }
+        if x == "n" { c = rules.KNIGHT() }
     }
     let list: Vec<i32> = vec_new(64)
     rules.generate(p, list, false)
     for i in 0..list.len() {
         let m = list[i]
-        if rules.start_at(m) == d and rules.up_to(m) == h and rules.corona(m) == c {
+        if rules.start_at(m) == d and rules.to_square(m) == h and rules.promotion(m) == c {
             return m
         }
     }
     return -1
 }
 
-# anota una línea de partidas.txt: "1-0 e2e4 e7e5 ..."
+# notes a line of partidas.txt: "1-0 e2e4 e7e5 ..."
 fn note_line(l: Book, line: str) {
     let ws = text.split_whitespace(line)
-    let res = rules.en(ws, 0)
+    let res = rules.item(ws, 0)
     let mut white = 0
     if res == "1-0" {
         white = 1
@@ -170,7 +170,7 @@ fn note_line(l: Book, line: str) {
     let p = rules.initial()
     let n = min(ws.len() - 1, l.max_plies)
     for i in 0..n {
-        let m = from_uci(p, rules.en(ws, i + 1))
+        let m = from_uci(p, rules.item(ws, i + 1))
         if m < 0 {
             return
         }
@@ -183,7 +183,7 @@ fn note_line(l: Book, line: str) {
     l.games = l.games + 1
 }
 
-# anota una partida recién terminada (la misma cuenta que note_line)
+# notes a game that has just ended (the same count as note_line)
 fn note_game(l: Book, result: str, moves: Vec<i32>) {
     let mut white = 0
     if result == "1-0" {
@@ -202,30 +202,30 @@ fn note_game(l: Book, result: str, moves: Vec<i32>) {
     l.games = l.games + 1
 }
 
-# ---- elegir una jugada ---------------------------------------------------------------
+# ---- choosing a move ---------------------------------------------------------------
 
 struct Query {
-    # la jugada elegida, o 0 si el libro no sabe lo suficiente
+    # the chosen move, or 0 if the book does not know enough
     move: i32
-    # cuántas partidas pasaron por esta posición
+    # how many games went through this position
     games: i32
-    # la proporción de puntos de la elegida (0 a 1)
+    # the share of points of the chosen one (0 to 1)
     score: f64
-    # las mejores jugadas, para mostrar: "e4 62% (1.203) · d4 58% (980)"
+    # the best moves, to show: "e4 62% (1.203) · d4 58% (980)"
     text_: str
 }
 
 fn FLOOR() -> f64 { return 0.45 }
 
 fn _score(d: Vec<i32>) -> f64 {
-    # con un empate de más en cada lado, para que una jugada vista una vez no
-    # parezca perfecta
+    # with an extra draw on each side, so that a move seen once does not
+    # look perfect
     let n = d[0] + d[1] + d[2]
     return (to_f64(d[0]) + 0.5 * to_f64(d[1]) + 1.0) / (to_f64(n) + 2.0)
 }
 
-# Con al menos `minimum` partidas, elige al azar (por frecuencia) entre las
-# jugadas a no más de 3 puntos de la mejor, y solo si la mejor sacó PISO().
+# With at least `minimum` games, picks at random (by frequency) among the
+# moves within 3 points of the best, and only if the best scored FLOOR().
 fn query(l: Book, p: rules.Position, minimum: i32) -> Query {
     let r = Query { move: 0, games: 0, score: 0.0, text_: "" }
     if l.used == 0 {
@@ -243,7 +243,7 @@ fn query(l: Book, p: rules.Position, minimum: i32) -> Query {
         pts.push(_score(d))
         total = total + n
     }
-    # solo jugadas con al menos `minimum` partidas y el 3 % de esta posición
+    # only moves with at least `minimum` games and 3 % of this position
     let enough = max(max(2, minimum), total * 3 / 100)
     for i in 0..ls.len() {
         if ns[i] >= enough and pts[i] > best {
@@ -251,7 +251,7 @@ fn query(l: Book, p: rules.Position, minimum: i32) -> Query {
         }
     }
     r.games = total
-    # el texto: las tres más jugadas
+    # the text: the three most played
     let mut used_: Vec<bool> = vec_new(ls.len())
     for i in 0..ls.len() {
         used_.push(false)
@@ -295,9 +295,9 @@ fn query(l: Book, p: rules.Position, minimum: i32) -> Query {
     return r
 }
 
-# ---- leer partidas.txt, y la foto en libro.bin --------------------------------------
+# ---- reading partidas.txt, and the snapshot in libro.bin --------------------------------------
 
-# lee partidas.txt desde el byte `l.already_read` y anota cada línea nueva
+# reads partidas.txt from byte `l.already_read` and notes each new line
 fn read_games(l: Book, path_: str) {
     match file_open(path_, "r") {
         Ok(f) => {
@@ -312,7 +312,7 @@ fn read_games(l: Book, path_: str) {
                             follows = false
                         }
                         let mut k = 0
-                        # lo que ya se había leído se salta entero
+                        # what had already been read is skipped whole
                         if skip > 0 {
                             let s = to_i32(min(skip, to_i64(b.len())))
                             k = s
@@ -359,8 +359,8 @@ fn _from_u32(b: Vec<u8>, k: i32) -> i64 {
     return to_i64(b[k]) + to_i64(b[k + 1]) * 256 + to_i64(b[k + 2]) * 65536 + to_i64(b[k + 3]) * 16777216
 }
 
-# la foto: "LIBRO1", leido (8 bytes), partidas (8 bytes), y por entrada la clave
-# (8 bytes) y ganadas, tablas, perdidas (4 bytes cada una)
+# the snapshot: "LIBRO1", bytes read (8 bytes), games (8 bytes), and per entry the key
+# (8 bytes) and won, drawn, lost (4 bytes each)
 fn save(l: Book, path_: str) -> Result<i32> {
     let f = file_open(path_, "w")?
     let mut v: Vec<u8> = vec_new(1024 * 1024)
@@ -399,14 +399,14 @@ fn load(l: Book, path_: str) -> Result<i32> {
     let head = f.read_u8(20)?
     if head.len() < 20 or head[0] != to_u8(76) or head[3] != to_u8(49) {
         f.close()
-        return Err(path_ + " no es un libro")
+        return Err(path_ + " is not a book")
     }
     l.already_read = _from_u32(head, 4) + (_from_u32(head, 8) << 32)
     l.games = _from_u32(head, 12) + (_from_u32(head, 16) << 32)
     let mut n = 0
     let mut follows = true
     while follows {
-        # de a 20 bytes por entrada; se leen de a muchas
+        # 20 bytes per entry; many are read at a time
         match f.read_u8(20 * 50000) {
             Ok(b) => {
                 if b.len() < 20 {
@@ -445,7 +445,7 @@ fn load(l: Book, path_: str) -> Result<i32> {
     return Ok(n)
 }
 
-# el libro de una base: la foto si hay, más las partidas que se agregaron después
+# the book of a base: the snapshot if there is one, plus the games added later
 fn open(folder: str, max_plies: i32, max_cap: i32) -> Book {
     let l = new(max_plies, max_cap)
     match load(l, folder + "/libro.bin") {

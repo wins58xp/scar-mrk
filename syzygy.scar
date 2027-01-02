@@ -1,17 +1,17 @@
-# Tablas Syzygy (Fathom, librería scarsyzygy de scar-nous). Ruta: SyzygyPath.
+# Syzygy tablebases (Fathom, library scarsyzygy of scar-nous). Path: SyzygyPath.
 
 use "rules"
 
-# en el mismo proceso: sin worker aparte (su ruta quedaría fija en el binario)
+# in the same process: no separate worker (its path would be fixed in the binary)
 extern lib "scarsyzygy" in_process
 
 extern "C" fn scar_tb_init(path_: str) -> i32 from "scarsyzygy"
 extern "C" fn scar_tb_wdl(b: u64, n: u64, k: u64, q: u64, r: u64, a: u64, c: u64, p: u64, en_passant: i32, turn: i32) -> i32 from "scarsyzygy"
-extern "C" fn scar_tb_root(b: u64, n: u64, k: u64, q: u64, r: u64, a: u64, c: u64, p: u64, middle: i32, en_passant: i32, turn: i32) -> i32 from "scarsyzygy"
+extern "C" fn scar_tb_root(b: u64, n: u64, k: u64, q: u64, r: u64, a: u64, c: u64, p: u64, halfmoves: i32, en_passant: i32, turn: i32) -> i32 from "scarsyzygy"
 
 extern "C" fn getenv(name: str) -> Result<str>
 
-# la carpeta de siempre: ~/syzygy (vacía si no hay HOME)
+# the usual folder: ~/syzygy (empty if there is no HOME)
 fn default_path() -> str {
     match getenv("HOME") {
         Ok(h) => { return h + "/syzygy" }
@@ -19,7 +19,7 @@ fn default_path() -> str {
     }
 }
 
-# carga las tablas de la carpeta; cuántas piezas cubren (0: ninguna)
+# loads the tables of the folder; how many pieces they cover (0: none)
 fn begin(path_: str) -> i32 {
     if len(path_) == 0 {
         return 0
@@ -27,40 +27,40 @@ fn begin(path_: str) -> i32 {
     return scar_tb_init(path_)
 }
 
-fn _ap(p: rules.Position) -> i32 {
+fn _ep(p: rules.Position) -> i32 {
     return if p.en_passant < 0 { 0 } else { rules.a64(p.en_passant) }
 }
 
-# ¿se puede mirar en las tablas? (pocas piezas y sin enroques)
+# can the tables be queried? (few pieces and no castling)
 fn fits(p: rules.Position, maximum: i32) -> bool {
     return maximum > 0 and p.castling == 0 and count_ones(p.bb[0] | p.bb[8]) <= maximum
 }
 
-# 0 pierde, 1 pierde salvo por la regla de 50, 2 tablas, 3 gana salvo por la
-# regla de 50, 4 gana (para quien mueve); -1 no se sabe
+# 0 loses, 1 loses except for the 50-move rule, 2 draw, 3 wins except for the
+# 50-move rule, 4 wins (for the side to move); -1 unknown
 fn wdl(p: rules.Position) -> i32 {
     return scar_tb_wdl(p.bb[0], p.bb[8], p.bb[6] | p.bb[14], p.bb[5] | p.bb[13], p.bb[4] | p.bb[12], p.bb[3] | p.bb[11],
-                       p.bb[2] | p.bb[10], p.bb[1] | p.bb[9], _ap(p), p.turn)
+                       p.bb[2] | p.bb[10], p.bb[1] | p.bb[9], _ep(p), p.turn)
 }
 
-# la mejor jugada según las tablas (la que gana más rápido, o la que más
-# resiste), o 0 si no se sabe
+# the best move according to the tables (the one that wins fastest, or resists
+# longest), or 0 if unknown
 fn best(p: rules.Position) -> i32 {
     let x = scar_tb_root(p.bb[0], p.bb[8], p.bb[6] | p.bb[14], p.bb[5] | p.bb[13], p.bb[4] | p.bb[12], p.bb[3] | p.bb[11],
-                         p.bb[2] | p.bb[10], p.bb[1] | p.bb[9], p.middle, _ap(p), p.turn)
+                         p.bb[2] | p.bb[10], p.bb[1] | p.bb[9], p.halfmoves, _ep(p), p.turn)
     if x < 0 {
         return 0
     }
     let de = x & 63
     let a = (x >> 6) & 63
     let pr = (x >> 12) & 7
-    # Fathom: 1 dama, 2 torre, 3 alfil, 4 caballo; aquí: 5, 4, 3, 2
-    let corona = if pr == 0 { 0 } else { 6 - pr }
+    # Fathom: 1 queen, 2 rook, 3 bishop, 4 knight; here: 5, 4, 3, 2
+    let promotion = if pr == 0 { 0 } else { 6 - pr }
     let ls = rules.legal(p)
     for i in 0..ls.len() {
         let j = ls[i]
-        let c = rules.corona(j)
-        if rules.a64(rules.start_at(j)) == de and rules.a64(rules.up_to(j)) == a and (c == 0 or (c & 7) == corona or rules.kind(c) == corona) {
+        let c = rules.promotion(j)
+        if rules.a64(rules.start_at(j)) == de and rules.a64(rules.to_square(j)) == a and (c == 0 or (c & 7) == promotion or rules.kind(c) == promotion) {
             return j
         }
     }
